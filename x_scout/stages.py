@@ -138,13 +138,20 @@ the thread laughs or nods in two seconds and taps his avatar. Virality first. Ne
 # the owner's reply rules (brain: .claude/commands/x-reply.md, rewritten 2026-12-11 after the "laked" reply was called AI and
 # "meta quest 4 confirmed" got 93 likes): drafts go straight to the "type" button, so they must already be in his voice
 REPLY_RULES = """REPLY RULES (follow strictly, they override the profile):
+- FIRST name the meme that already sticks to the person or company in the post (theo calls every model "the best ever",
+  google kills products, openai model names, zuck and the metaverse / quest, friday-evening launches). Build the reply on that
+  meme, not on the news. No meme and no joke: do not pick the post.
 - The reply is a punchline, not a comment. Default format is a joke: absurd escalation, the meme that already sticks to the
   person or company in the post, a fake headline ("meta quest 4 confirmed"), a dry one-liner. A plain reaction or a sharp
   take only when a joke does not fit (sad or serious news).
 - NO ECHO. The reader has just seen the post: never restate it, never reuse its key words or facts. "leaked through a disney+
   backend listing" under a post about a leak on disney+'s backend is the exact failure. Start straight with the reaction.
 - No analyst voice: no "X. the real Y is Z", no explaining why it matters, no two-clause commentary, no consequences lecture.
-- Short: usually 2-12 words, one sentence, no full stop at the end. There is no minimum length.
+- Short: usually 2-6 words, 12 at most, one sentence, no full stop at the end. There is no minimum length.
+  Forms that work: fake headline ("meta quest 4 confirmed"), "X, part 14", "my weekend: deprecated".
+- Banned shapes: "X is just Y", "X is the most Y", an observation or conclusion in one long sentence. Failed this way:
+  "five decembers is just how long the oscar campaign runs" (0 likes / 52 views), "at that price the cockroaches should be
+  splitting rent" (1 / 3).
 - Write like a person on X: all lowercase, casual words are fine (bro, ngl, wild, lowkey, "nobody:"), simple English.
   At most one question, and only if it is funny. No emojis, hashtags, links, em dashes, semicolons, lists, no @author.
 - Banned stock lines (bots use them): "somebody's getting a calendar invite", "someone's getting fired", "the intern",
@@ -156,12 +163,14 @@ REPLY_RULES = """REPLY RULES (follow strictly, they override the profile):
   the agent stories, tool calls, schemas or success rates. No percentages or invented stats.
 - Do not invent facts. Never call the author a liar without data.
 - How to write: silently draft 8 different punchlines for the post, drop every one that echoes the post, explains, uses a
-  banned line or needs context to get, and output the best two. The two must be different jokes, not one idea twice.
+  banned line or needs context to get, compare the rest with "meta quest 4 confirmed" and drop any that is weaker, and output the best two. The two must be different jokes, not one idea twice.
 - One story, one reply: when several posts cover the same story, write drafts only under the best post for it.
 - RECENT REPLIES (in the input) were already sent: never repeat their openings, phrases or angles. HIS EDITS show how he
   rewrites drafts: write closer to what he sent.
 - His best replies (likes / views), write in this direction:
-  meta quest 4 confirmed  (93 / 2.7k, under "zuckerberg's wife is pregnant with their 4th child")
+  meta quest 4 confirmed  (149 / 4k, under "zuckerberg's wife is pregnant with their 4th child")
+  a console you can't buy. very doctor doom of them  (10 / 1.9k)
+  6 gw in the arizona desert. the cooling bill is going to need its own ipo  (19 / 1k)
   ai was told to cut delays. zero departures zero delays  (335 / 9.8k)
   the ai feature is for the investors, not the viewers  (211 / 4.1k)
   siri hitting the daily limit before understanding the first question  (96 / 4.4k)
