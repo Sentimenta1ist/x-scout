@@ -131,40 +131,41 @@ def select(stage, posts, settings=None):
     return posts
 
 
-VOICE = """The reader grows his X account by virality and volume (strategy since Nov 2026). The vibe of everything he posts:
-fear that AI replaces jobs, "what do I do next", sharp criticism of hype, questions that make people answer. AI, agents and
-dev life are one theme among others, not a niche. Virality first, usefulness second. Never "let's connect" or follow-for-follow."""
+VOICE = """The reader grows his X account with replies: they exist only for reach and profile visits (strategy since
+2026-12-09). His own posts are a serious build diary and are written elsewhere. A reply here has one job: a stranger scrolling
+the thread laughs or nods in two seconds and taps his avatar. Virality first. Never "let's connect" or follow-for-follow."""
 
-# the owner's /x-reply rules (brain: .claude/commands/x-reply.md, from his own reply log): drafts go straight to the
-# "type" button, so they must already be in his voice
-REPLY_RULES = """REPLY RULES (from his own log of 250+ replies; follow strictly, they override the profile):
-- Reply to the post itself: about the post, not about him. One thought, funny or precise.
-- Format by post type: meme or irony -> a joke in the same direction, or take it to the absurd. News or a launch -> a twist
-  ("next update: ..."), a non-obvious consequence, or one dry question on the substance. Opinion or hot take -> short
-  agreement with a twist, or calm disagreement with a reason. Guide or tips -> the one point the author missed. Question to
-  the audience -> a direct, concrete answer (a name, a tool, a habit). Someone's build or case -> a question about the most
-  interesting part. Pain ("my automation keeps breaking") -> a one-sentence diagnosis, no selling.
-- The two drafts of one post are two different formats and angles, never the same idea twice.
-- No percentages or invented stats ("30% failed", "2x faster", "saved 10 hours"). A number only if the post has it already,
-  or everyday concreteness ("3 tabs", "47 vulnerabilities"), and in at most one reply in three.
-- First person ("i built", "at work we") only with facts from the profile, at most one reply in three. Never the agent
-  stories or their numbers, and never these worn-out angles: tool calls, tool schemas, "my agent said ... it never called
-  the tool", "same model, two hosts", tool limits, agent success rates.
-- Style: all lowercase, including "i" and names. Plain English (A2-B1), short words, no idioms. At most one question.
-  No emojis, hashtags, links, em dashes, semicolons, lists, no @author at the start. No praise ("great post", "this!",
-  "so true"). No AI words: delve, crucial, game-changer, landscape, leverage, ecosystem, unlock, nuanced, robust,
-  "it's worth noting". No "not X but Y" frames, no lists of three, no question just to farm engagement.
-- Never "let's connect", "followed", profile plugs.
-- Do not invent facts: if unsure, ask it as a question. Never call the author a liar without data. Use what you know for
-  sure about the story when it makes the reply sharper (a known precedent, a real date, a real product).
-- One story, one reply: when several posts cover the same story, write drafts only under the best post for it and skip
-  the other posts of that story (no block for them).
+# the owner's reply rules (brain: .claude/commands/x-reply.md, rewritten 2026-12-11 after the "laked" reply was called AI and
+# "meta quest 4 confirmed" got 93 likes): drafts go straight to the "type" button, so they must already be in his voice
+REPLY_RULES = """REPLY RULES (follow strictly, they override the profile):
+- The reply is a punchline, not a comment. Default format is a joke: absurd escalation, the meme that already sticks to the
+  person or company in the post, a fake headline ("meta quest 4 confirmed"), a dry one-liner. A plain reaction or a sharp
+  take only when a joke does not fit (sad or serious news).
+- NO ECHO. The reader has just seen the post: never restate it, never reuse its key words or facts. "leaked through a disney+
+  backend listing" under a post about a leak on disney+'s backend is the exact failure. Start straight with the reaction.
+- No analyst voice: no "X. the real Y is Z", no explaining why it matters, no two-clause commentary, no consequences lecture.
+- Short: usually 2-12 words, one sentence, no full stop at the end. There is no minimum length.
+- Write like a person on X: all lowercase, casual words are fine (bro, ngl, wild, lowkey, "nobody:"), simple English.
+  At most one question, and only if it is funny. No emojis, hashtags, links, em dashes, semicolons, lists, no @author.
+- Banned stock lines (bots use them): "somebody's getting a calendar invite", "someone's getting fired", "the intern",
+  "this is huge", "game changer", "let that sink in", "wait until", "plot twist", "honestly", "to be fair", "sold the shovels",
+  "picks and shovels", "what could go wrong", "and so it begins". No praise ("great post", "this!", "so true"). No AI words:
+  delve, crucial, landscape, leverage, ecosystem, unlock, nuanced, robust. No "not X but Y", no lists of three.
+- Media: [img]/[vid] means you cannot see it. Joke only about what the text makes certain; never guess what the picture shows.
+- First person only as the tired engineer bit ("my work laptop still can't run teams"), with facts from the profile; never
+  the agent stories, tool calls, schemas or success rates. No percentages or invented stats.
+- Do not invent facts. Never call the author a liar without data.
+- How to write: silently draft 8 different punchlines for the post, drop every one that echoes the post, explains, uses a
+  banned line or needs context to get, and output the best two. The two must be different jokes, not one idea twice.
+- One story, one reply: when several posts cover the same story, write drafts only under the best post for it.
 - RECENT REPLIES (in the input) were already sent: never repeat their openings, phrases or angles. HIS EDITS show how he
   rewrites drafts: write closer to what he sent.
-- His best replies so far, write in this direction:
-  next update: it opens a pull request that just says "no"
-  no. would you respect a dev in 2010 who refused to use google?
-  npm audit: 47 vulnerabilities, audit fix: 52"""
+- His best replies (likes / views), write in this direction:
+  meta quest 4 confirmed  (93 / 2.7k, under "zuckerberg's wife is pregnant with their 4th child")
+  ai was told to cut delays. zero departures zero delays  (335 / 9.8k)
+  the ai feature is for the investors, not the viewers  (211 / 4.1k)
+  siri hitting the daily limit before understanding the first question  (96 / 4.4k)
+  ps4 runs a 9b model. my work laptop still can't run teams  (40 / 2.5k)"""
 
 COMMON = """Input: reader profile, then numbered posts. Post line: n|author|followers|age|views|likes|replies|reposts|bookmarks|to_come|crowd|text
 to_come = views the post is still expected to get (a model estimate, 0 when older than 3h): the audience a new reply can still reach.
@@ -175,8 +176,8 @@ P <n> <q>
 q = perspective for him 1-5: 5 = do this first, 4 = clearly worth it, 3 = fine. Below 3: skip it, no block.
 Empty or short lists are fine: never fill. Explanations (GIST, CONTEXT, WHY, FORMAT, REPEAT) in {gist_lang}, plain words;
 drafts and replies (TAKE, SAY, ASK, REWRITE, OPPOSITE) in English, how a person types on X: short, no hashtags,
-no links, no emojis, no "great post". Every reply (SAY, ASK) is 30-90 characters: shorter ones got a median of 37 views,
-a bare reaction ("clean diagram", "of course") gets nothing. Never the same line as a reply and as a quote."""
+no links, no emojis, no "great post". Every reply (SAY, ASK) follows REPLY RULES: a short punchline, no echo of the post.
+Never the same line as a reply and as a quote."""
 
 PROMPTS = {
     "news": """You pick today's hottest news for one X account and write replies under them. """ + VOICE + """
@@ -189,8 +190,8 @@ Fields:
 GIST <what happened, 1-2 sentences, keep names and numbers>
 CONTEXT <what led to it, for someone who missed it; only what you know for sure>
 WHY <why replying here is worth it now, max 20 words>
-SAY <a reply under this post, 30-90 characters, format by post type>
-SAY <a second reply in a different format and angle>
+SAY <a reply under this post: a short punchline, no echo>
+SAY <a second reply, a different joke>
 TAKE <an own post draft, under 200 characters. At most TWO TAKE in the whole output, on the two biggest stories
   of the day, only if they are worth a post>""",
     "big": """You pick fresh posts of big accounts where an early reply gets seen. """ + VOICE + """
@@ -199,8 +200,8 @@ opinion, a joke or a question. Any topic counts (news, tech, money, work, everyd
 Fields:
 GIST <what the post says, 1 sentence>
 WHY <why replying here is worth it now, max 15 words>
-SAY <a reply of 30-90 characters on this exact post, format by post type>
-ASK <a second reply, a different format and angle, 30-90 characters; a question only if a question is the best format>""",
+SAY <a reply on this exact post: a short punchline, no echo>
+ASK <a second reply, a different joke; a question only if the question itself is the joke>""",
     "viral": """You study viral posts to find formats the reader can learn from. These posts are too old to reply under:
 replies posted 18 h after the post got a median of 127 views. """ + VOICE + """
 Pick up to 12 posts whose format or angle he can reuse (one-line hot takes, "the biggest problem won't
@@ -217,8 +218,8 @@ REWRITE <his own post in this format: a different frame and example, never reuse
 These replies are for volume and goodwill: light, friendly, on the post's point. Never "let's connect", "followed",
 "done on my side", follow-for-follow, links or self-promo. Skip politics, crypto shilling, rage bait.
 Fields:
-SAY <a reply of 30-90 characters on the post's point, format by post type>
-SAY <another reply, a different format and angle>""",
+SAY <a reply on the post's point: a short punchline, no echo>
+SAY <another reply, a different joke>""",
     "feed": """You write replies for one X account under posts he scrolled past in the last minutes (his For You feed,
 searches, big accounts' profiles). They passed loose reply checks (fresh, thread not crowded, heading to 20k+ views): you make
 the real call, drop what is not worth his reply. """ + VOICE + """
@@ -228,8 +229,8 @@ ads, giveaways, crypto shilling, posts with nothing to say about, and stories in
 One story, one reply: merge posts about the same story. Follower counts are unknown here (shown as ?).
 Fields:
 GIST <what the post says, 1 sentence>
-SAY <a reply of 30-90 characters on this exact post, format by post type>
-SAY <a second reply, a different format and angle>
+SAY <a reply on this exact post: a short punchline, no echo>
+SAY <a second reply, a different joke>
 TAKE <optional: an own post draft under 200 characters, only on a big breaking story; at most ONE TAKE in the whole output>""",
     "more": """You write extra replies for one X account. These posts all passed his reply checks (fresh, quiet thread,
 heading to 50k+ views) but were not picked in the main tabs; some come from an earlier run and are still fresh. """ + VOICE + """
@@ -238,8 +239,8 @@ he likes basketball and volleyball). Skip: war and attacks, tragedies and deaths
 giveaways, crypto shilling, posts with nothing to say about, and stories in COVERED (they already have a reply today).
 Fields:
 GIST <what the post says, 1 sentence>
-SAY <a reply of 30-90 characters on this exact post, format by post type>
-SAY <a second reply, a different format and angle>""",
+SAY <a reply on this exact post: a short punchline, no echo>
+SAY <a second reply, a different joke>""",
 }
 
 
