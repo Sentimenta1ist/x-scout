@@ -1,0 +1,404 @@
+"""Auto reply run: search a few topics from the scout's X account (headless Chrome, read only), score every post with the
+radar model, log all of them for scoring calibration, let agent1 (writer) draft replies and agent2 (editor) judge them.
+
+    uv run python -m x_scout.auto --topics ai,bignews,gamedev,trash --replies 2-3      # dry run: nothing is typed
+
+Typing and sending are not here yet: the dry run ends with the approved replies in data/auto/<run>/run.json and the
+auto_replies table. Prompts live in data/prompts/ (private data repo).
+"""
+import argparse
+import asyncio
+import json
+import random
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import quote
+
+from . import config, db, scoring
+from . import parse_v2
+
+SCORING_VERSION = "v1-2026-12-14"
+AUTO = config.DATA / "auto"
+PROMPTS = config.DATA / "prompts"
+
+# name → (query, product). within_time keeps it fresh; min_faves skips posts the reply checks drop anyway.
+TOPICS = {
+    "ai": ('(AI OR OpenAI OR Anthropic OR ChatGPT OR Claude OR Gemini OR Grok OR "vibe coding" OR LLM) '
+           'lang:en -filter:replies min_faves:100 within_time:3h', "top"),
+    "bignews": ("(Apple OR Google OR Microsoft OR Nvidia OR Meta OR Tesla OR SpaceX OR Amazon OR Netflix OR Samsung) "
+                "lang:en -filter:replies min_faves:200 within_time:3h", "top"),
+    "gamedev": ('(gamedev OR indiedev OR "game dev" OR Steam OR Nintendo OR PlayStation OR Xbox OR GTA OR "video game") '
+                "lang:en -filter:replies min_faves:100 within_time:3h", "top"),
+    "bigaccounts": ("(from:sama OR from:elonmusk OR from:karpathy OR from:levelsio OR from:paulg OR from:naval OR "
+                    "from:AnthropicAI OR from:OpenAI OR from:GoogleDeepMind OR from:theo OR from:ThePrimeagen OR "
+                    "from:garrytan OR from:mckaywrigley OR from:amasad) -filter:replies within_time:3h", "live"),
+    "trash": ("min_faves:500 lang:en -filter:replies within_time:2h", "top"),
+    "career": ('(job OR career OR layoffs OR hiring OR salary OR "9-5" OR boss OR founder OR startup) '
+               "lang:en -filter:replies min_faves:200 within_time:3h", "top"),
+}
+SKIP_WORDS = re.compile(r"\b(crypto|bitcoin|btc|eth|solana|memecoin|airdrop|giveaway|trump|biden|election|democrat|"
+                        r"republican|onlyfans|nsfw|killed|murder|shooting|stabbed|dies|died|dead|death|funeral|war|missile|hostage)\b|\$[A-Z]{2,6}\b", re.I)
+TOP_CANDIDATES = 12
+
+
+def log(msg):
+    print(f"[{datetime.now():%H:%M:%S}] {msg}", flush=True)
+
+
+# ---------- db ----------
+
+SCHEMA = """
+create table if not exists scoring_log (
+  run_id text not null, post_id text not null, seen_at text not null, topic text,
+  age_min real, views integer, likes integer, replies integer, reposts integer, quotes integer, bookmarks integer,
+  followers integer, following integer, verified integer, media text, lang text, author text, text text,
+  score integer, label text, parts text, projected integer, reply_value integer, fit_ok integer, fit_why text,
+  candidate integer default 0, picked integer default 0, verdict text, scoring_version text,
+  views_3h integer, replies_3h integer, views_24h integer, replies_24h integer,
+  primary key (run_id, post_id)
+);
+create table if not exists auto_runs (
+  id text primary key, started_at text, finished_at text, status text, mode text, stats text
+);
+create table if not exists auto_replies (
+  run_id text, post_id text, url text, author text, mode text, draft_a text, draft_b text,
+  verdict text, reason text, final_text text, status text, sent_at text, sent_id text,
+  primary key (run_id, post_id)
+);
+"""
+
+
+def init_db():
+    db.init()
+    with db.conn() as c:
+        c.executescript(SCHEMA)
+
+
+def log_posts(run_id, rows):
+    with db.conn() as c:
+        c.executemany(
+            """insert or replace into scoring_log (run_id, post_id, seen_at, topic, age_min, views, likes, replies, reposts,
+               quotes, bookmarks, followers, following, verified, media, lang, author, text, score, label, parts, projected,
+               reply_value, fit_ok, fit_why, candidate, scoring_version)
+               values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            [(run_id, p["id"], p["seen_at"], p["topic"], p["age_min"], p["views"], p["likes"], p["replies"], p["reposts"],
+              p["quotes"], p["bookmarks"], p["author"]["followers"], p["author"]["following"], int(p["author"]["verified"]),
+              ",".join(m["type"] for m in p["media"]), p["lang"], p["author"]["handle"], p["text"],
+              p["s"]["score"], p["s"]["label"], json.dumps(p["s"]["parts"]), p["fit"]["projected"], p["rv"]["score"],
+              int(p["fit"]["ok"]), ",".join(p["fit"]["why"]), int(p.get("candidate", False)), SCORING_VERSION)
+             for p in rows])
+
+
+def mark(run_id, post_id, **cols):
+    with db.conn() as c:
+        sets = ", ".join(f"{k}=?" for k in cols)
+        c.execute(f"update scoring_log set {sets} where run_id=? and post_id=?", (*cols.values(), run_id, post_id))
+
+
+def replied_targets():
+    with db.conn() as c:
+        a = {r[0] for r in c.execute("select target_id from sent")}
+        b = {r[0] for r in c.execute("select post_id from auto_replies where status in ('sent', 'approved')")}
+    return a | b
+
+
+# ---------- search (scout account, read only) ----------
+
+async def search(topics, scrolls=(1, 2), pause=(30, 90)):
+    from playwright.async_api import async_playwright
+    from .browser import _context, _lock
+
+    found = {}
+    async with _lock, async_playwright() as pw:
+        ctx = await _context(pw, True)
+        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        xhr = []
+
+        async def on_resp(r):
+            if "SearchByRawQuery" in r.url:
+                try:
+                    xhr.append(await r.json())
+                except Exception:
+                    pass
+        page.on("response", on_resp)
+        await page.goto("https://x.com/home", wait_until="domcontentloaded")
+        await page.wait_for_timeout(random.randint(4000, 8000))
+        if "/login" in page.url or "/i/flow" in page.url:
+            await ctx.close()
+            raise RuntimeError("scout account is logged out")
+        order = list(topics)
+        random.shuffle(order)
+        for i, name in enumerate(order):
+            q, product = TOPICS[name]
+            url = f"https://x.com/search?q={quote(q)}&src=typed_query" + ("&f=live" if product == "live" else "")
+            xhr.clear()
+            resp = await page.goto(url, wait_until="domcontentloaded")
+            html = await resp.text() if resp else ""
+            await page.wait_for_timeout(random.randint(3000, 6000))
+            for _ in range(random.randint(*scrolls)):
+                await page.mouse.wheel(0, random.randint(1800, 3200))
+                await page.wait_for_timeout(random.randint(2500, 5000))
+            now = datetime.now(timezone.utc)
+            got = [p for pl in parse_v2.ssr_payloads(html) for p in parse_v2.posts(pl, now)]
+            got += [p for pl in xhr for p in parse_v2.posts(pl, now)]
+            new = 0
+            for p in got:
+                if p["id"] not in found:
+                    p["topic"], p["seen_at"] = name, now.isoformat()
+                    found[p["id"]] = p
+                    new += 1
+            log(f"search {name}: {len(got)} posts, {new} new")
+            if i < len(order) - 1:
+                wait = random.randint(*pause)
+                log(f"pause {wait}s")
+                await asyncio.sleep(wait)
+        await ctx.close()
+    return list(found.values())
+
+
+# ---------- scoring ----------
+
+def score_all(posts):
+    for p in posts:
+        t = {"views": p["views"], "likes": p["likes"], "replies": p["replies"], "reposts": p["reposts"],
+             "bookmarks": p["bookmarks"], "age_min": p["age_min"]}
+        p["s"] = scoring.score(t, {"followers": p["author"]["followers"]})
+        p["fit"] = scoring.reply_fit(t)
+        p["rv"] = scoring.reply_value(t)
+    return posts
+
+
+def pick_candidates(posts, done, top=TOP_CANDIDATES):
+    """Reply checks first; under 4 passing posts the looser feed checks fill in. One post per author."""
+    ok = lambda p: (p["lang"] == "en" and p["id"] not in done and not SKIP_WORDS.search(p["text"] or ""))
+    strict = [p for p in posts if ok(p) and p["fit"]["ok"]]
+    pool = strict
+    if len(strict) < 4:
+        loose = [p for p in posts if ok(p) and not p["fit"]["ok"]
+                 and scoring.reply_fit({**p, "age_min": p["age_min"]}, scoring.FEED_FIT)["ok"]]
+        for p in loose:
+            p["relaxed"] = True
+        pool = strict + loose
+    pool.sort(key=lambda p: (p["rv"]["score"], p["s"]["score"]), reverse=True)
+    out, authors = [], set()
+    for p in pool:
+        if p["author"]["handle"].lower() in authors:
+            continue
+        authors.add(p["author"]["handle"].lower())
+        out.append(p)
+        if len(out) >= top:
+            break
+    return out
+
+
+# ---------- media ----------
+
+def fetch_media(posts, run_dir):
+    """Images and the thumb of each video, plus 3 frames of every video, into run_dir/media. → post["files"]."""
+    import urllib.request
+    mdir = run_dir / "media"
+    mdir.mkdir(parents=True, exist_ok=True)
+    for n, p in enumerate(posts, 1):
+        files = []
+        for k, m in enumerate(p["media"][:4]):
+            base = f"p{n}_{k}"
+            if m.get("thumb"):
+                f = mdir / f"{base}.jpg"
+                try:
+                    urllib.request.urlretrieve(m["thumb"] + ("?name=small" if "pbs.twimg.com/media" in m["thumb"] else ""), f)
+                    files.append(f.name)
+                except Exception as e:
+                    log(f"media {base}: {e}")
+            if m.get("mp4") and m.get("duration_s"):
+                for j, frac in enumerate((0.15, 0.5, 0.85)):
+                    f = mdir / f"{base}_f{j}.jpg"
+                    r = subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", f"{m['duration_s'] * frac:.1f}",
+                                        "-i", m["mp4"], "-frames:v", "1", "-vf", "scale=480:-2", str(f)],
+                                       capture_output=True, timeout=60)
+                    if r.returncode == 0 and f.exists():
+                        files.append(f.name)
+        p["files"] = files
+
+
+# ---------- agents ----------
+
+def claude(prompt, system, cwd, model="opus", timeout=900):
+    cmd = [config.claude_bin(), "-p", "--model", model, "--system-prompt", system,
+           "--tools", "Read", "--allowedTools", "Read", "--strict-mcp-config", "--setting-sources", "",
+           "--no-session-persistence", "--output-format", "json"]
+    t0 = time.time()
+    r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, cwd=cwd, timeout=timeout)
+    try:
+        out = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        raise RuntimeError(f"claude -p failed: {(r.stderr or r.stdout)[-600:]}")
+    if out.get("is_error"):
+        raise RuntimeError(f"claude -p error: {out.get('result')}")
+    u = out.get("usage") or {}
+    log(f"claude {model}: turns {out.get('num_turns')} · in {u.get('input_tokens', 0) + u.get('cache_read_input_tokens', 0) + u.get('cache_creation_input_tokens', 0)}"
+        f" out {u.get('output_tokens', 0)} in {time.time() - t0:.0f}s")
+    return out.get("result") or ""
+
+
+def fmt_k(n):
+    return "?" if n is None else f"{n / 1000:.1f}k" if n >= 1000 else str(n)
+
+
+def post_block(n, p):
+    a = p["author"]
+    lines = [f"#{n} @{a['handle']} ({fmt_k(a['followers'])} followers{', verified' if a['verified'] else ''}) · "
+             f"{p['age_min']:.0f} min old · {fmt_k(p['views'])} views · {p['likes']} likes · {p['replies']} replies"
+             f" · topic {p['topic']}",
+             "TEXT: " + (p["text"] or "").replace("\n", " ")[:700]]
+    if p.get("quoted"):
+        lines.append("QUOTES: " + p["quoted"].replace("\n", " ")[:300])
+    if p["media"]:
+        kinds = ", ".join(f"{m['type']}" + (f" {m['duration_s']}s" if m.get("duration_s") else "") for m in p["media"])
+        lines.append(f"MEDIA: {kinds} · files: {', '.join('media/' + f for f in p.get('files', [])) or 'none'}")
+    return "\n".join(lines)
+
+
+def recent_lines(limit=30):
+    sent, _ = db.recent_sent(limit)
+    with db.conn() as c:
+        auto = [r[0] for r in c.execute("select final_text from auto_replies where status='sent' order by sent_at desc limit ?",
+                                        (limit,))]
+    items = (auto + sent)[:limit]
+    return "RECENT SENT REPLIES (newest first):\n" + ("\n".join(f"- {t}" for t in items) if items else "- none yet")
+
+
+def agent1(cands, n, run_dir):
+    refs = (PROMPTS / "references.md").read_text()
+    body = "\n\n".join(post_block(i, p) for i, p in enumerate(cands, 1))
+    prompt = f"N = {n}\n\n{refs}\n{recent_lines()}\n\nPOSTS:\n\n{body}"
+    (run_dir / "agent1_prompt.txt").write_text(prompt)
+    out = claude(prompt, (PROMPTS / "agent1.md").read_text(), run_dir)
+    (run_dir / "agent1_out.txt").write_text(out)
+    picks = []
+    for line in out.splitlines():
+        parts = [x.strip() for x in line.split("|")]
+        m = re.match(r"#?(\d+)$", parts[0]) if parts else None
+        if m and len(parts) >= 5 and 1 <= int(m.group(1)) <= len(cands):
+            picks.append({"n": int(m.group(1)), "mode": parts[1].upper(), "attached": parts[2], "a": parts[3], "b": parts[4]})
+    return picks
+
+
+def agent2(cands, picks, run_dir):
+    refs = (PROMPTS / "references.md").read_text()
+    blocks = []
+    for k in picks:
+        blocks.append(post_block(k["n"], cands[k["n"] - 1]) + f"\nMODE: {k['mode']}\nA: {k['a']}\nB: {k['b']}")
+    prompt = f"{refs}\n{recent_lines()}\n\nDRAFTS:\n\n" + "\n\n".join(blocks)
+    (run_dir / "agent2_prompt.txt").write_text(prompt)
+    out = claude(prompt, (PROMPTS / "agent2.md").read_text(), run_dir)
+    (run_dir / "agent2_out.txt").write_text(out)
+    verdicts, repeat = {}, None
+    for line in out.splitlines():
+        parts = [x.strip() for x in line.split("|")]
+        if parts and parts[0].upper() == "REPEAT":
+            repeat = " | ".join(parts[1:])
+            continue
+        m = re.match(r"#?(\d+)$", parts[0]) if parts else None
+        if m and len(parts) >= 2:
+            verdicts[int(m.group(1))] = {"verdict": parts[1], "reason": parts[2] if len(parts) > 2 else ""}
+    return verdicts, repeat
+
+
+def final_text(pick, verdict):
+    v = verdict.get("verdict", "")
+    if v.upper().startswith("SEND A"):
+        return pick["a"]
+    if v.upper().startswith("SEND B"):
+        return pick["b"]
+    if v.upper().startswith("REWRITE"):
+        return v.split(":", 1)[1].strip() if ":" in v else None
+    return None
+
+
+# ---------- run ----------
+
+async def run(topics, n_range, pause=(30, 90), dry=True):
+    init_db()
+    run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
+    run_dir = AUTO / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    with db.conn() as c:
+        c.execute("insert into auto_runs (id, started_at, status, mode) values (?,?,?,?)",
+                  (run_id, db.now_iso(), "running", "dry" if dry else "live"))
+    stats, status = {"topics": topics}, "error"
+    try:
+        posts = score_all(await search(topics, pause=pause))
+        done = replied_targets()
+        cands = pick_candidates(posts, done)
+        ids = {p["id"] for p in cands}
+        for p in posts:
+            p["candidate"] = p["id"] in ids
+        log_posts(run_id, posts)
+        stats.update(posts=len(posts), fit=sum(p["fit"]["ok"] for p in posts), candidates=len(cands),
+                     relaxed=sum(1 for p in cands if p.get("relaxed")))
+        log(f"{len(posts)} posts, {stats['fit']} pass reply checks, {len(cands)} candidates")
+        n = min(random.randint(*n_range), len(cands))
+        stats["n"] = n
+        result = []
+        if n:
+            fetch_media(cands, run_dir)
+            picks = agent1(cands, n, run_dir)
+            log(f"agent1 picked {len(picks)}")
+            verdicts, repeat = agent2(cands, picks, run_dir) if picks else ({}, None)
+            stats["repeat"] = repeat
+            for k in picks:
+                p, v = cands[k["n"] - 1], verdicts.get(k["n"], {"verdict": "SKIP: no verdict", "reason": ""})
+                text = final_text(k, v)
+                mark(run_id, p["id"], picked=1, verdict=v["verdict"][:200])
+                row = {"post": p["url"], "author": p["author"]["handle"], "followers": p["author"]["followers"],
+                       "age_min": p["age_min"], "views": p["views"], "replies": p["replies"], "rv": p["rv"]["score"],
+                       "score": p["s"]["score"], "relaxed": bool(p.get("relaxed")), "text": p["text"][:280],
+                       "mode": k["mode"], "attached": k["attached"], "a": k["a"], "b": k["b"],
+                       "verdict": v["verdict"], "reason": v["reason"], "final": text}
+                result.append(row)
+                with db.conn() as c:
+                    c.execute("insert or replace into auto_replies (run_id, post_id, url, author, mode, draft_a, draft_b, "
+                              "verdict, reason, final_text, status) values (?,?,?,?,?,?,?,?,?,?,?)",
+                              (run_id, p["id"], p["url"], p["author"]["handle"], k["mode"], k["a"], k["b"], v["verdict"],
+                               v["reason"], text, ("dry" if dry else "approved") if text else "skipped"))
+        stats["approved"] = sum(1 for r in result if r["final"])
+        out = {"run": run_id, "stats": stats, "replies": result,
+               "candidates": [{"n": i, "url": p["url"], "author": p["author"]["handle"], "followers": p["author"]["followers"],
+                               "age_min": p["age_min"], "views": p["views"], "replies": p["replies"], "rv": p["rv"]["score"],
+                               "score": p["s"]["score"], "fit": p["fit"], "relaxed": bool(p.get("relaxed")),
+                               "media": [m["type"] for m in p["media"]], "text": p["text"][:200]}
+                              for i, p in enumerate(cands, 1)]}
+        (run_dir / "run.json").write_text(json.dumps(out, indent=2, ensure_ascii=False))
+        status = "done"
+        return out
+    except Exception as e:
+        stats["error"] = repr(e)[:500]
+        raise
+    finally:
+        with db.conn() as c:
+            c.execute("update auto_runs set finished_at=?, status=?, stats=? where id=?",
+                      (db.now_iso(), status, json.dumps(stats), run_id))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--topics", default="ai,bignews,gamedev,trash")
+    ap.add_argument("--replies", default="2-3", help="random range, e.g. 4-8")
+    ap.add_argument("--pause", default="30-90", help="seconds between searches")
+    a = ap.parse_args(argv)
+    lo, hi = (int(x) for x in a.replies.split("-"))
+    plo, phi = (int(x) for x in a.pause.split("-"))
+    topics = [t for t in a.topics.split(",") if t in TOPICS]
+    out = asyncio.run(run(topics, (lo, hi), (plo, phi), dry=True))
+    print(json.dumps(out["stats"], ensure_ascii=False))
+    for r in out["replies"]:
+        print(f"\n{r['post']}  @{r['author']} ({r['followers']})  {r['age_min']:.0f}m  {r['views']} views  rv {r['rv']}")
+        print(f"  {r['mode']} · {r['attached']}\n  A: {r['a']}\n  B: {r['b']}\n  → {r['verdict']} · {r['reason']}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
