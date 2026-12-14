@@ -21,7 +21,7 @@ from urllib.parse import quote
 from . import config, db, scoring
 from . import parse_v2
 
-SCORING_VERSION = "v1-2026-12-14"
+SCORING_VERSION = "v2-2026-12-14"
 AUTO = config.DATA / "auto"
 PROMPTS = config.DATA / "prompts"
 
@@ -37,12 +37,23 @@ TOPICS = {
                     "from:AnthropicAI OR from:OpenAI OR from:GoogleDeepMind OR from:theo OR from:ThePrimeagen OR "
                     "from:garrytan OR from:mckaywrigley OR from:amasad) -filter:replies within_time:3h", "live"),
     "trash": ("min_faves:500 lang:en -filter:replies within_time:2h", "top"),
+    # no keywords: whatever is big right now
+    "viral": ("min_faves:2000 lang:en -filter:replies within_time:2h", "top"),
+    "viralmedia": ("min_faves:1000 filter:media lang:en -filter:replies within_time:2h", "top"),
+    "viralaccounts": ("(from:elonmusk OR from:MarioNawfal OR from:DiscussingFilm OR from:PopBase OR from:Dexerto OR "
+                      "from:IGN OR from:HYPEX OR from:NBA OR from:SportsCenter OR from:FabrizioRomano OR from:pubity OR "
+                      "from:culturecrave OR from:kirawontmiss OR from:historyinmemes) -filter:replies within_time:3h", "live"),
     "career": ('(job OR career OR layoffs OR hiring OR salary OR "9-5" OR boss OR founder OR startup) '
                "lang:en -filter:replies min_faves:200 within_time:3h", "top"),
 }
 SKIP_WORDS = re.compile(r"\b(crypto|bitcoin|btc|eth|solana|memecoin|airdrop|giveaway|trump|biden|election|democrat|"
                         r"republican|onlyfans|nsfw|killed|murder|shooting|stabbed|dies|died|dead|death|funeral|war|missile|hostage)\b|\$[A-Z]{2,6}\b", re.I)
 TOP_CANDIDATES = 12
+TRENDS_PER_RUN = 2
+# v2 (2026-12-14): the v1 crowd gate (< 10 replies per 10k views) dropped the biggest fresh posts (2.6M projected at
+# 12/10k). Gate looser, aim higher; reply_value still ranks with the crowd penalty. scoring_log keeps both versions.
+AUTO_FIT = {"fit_max_crowd": 25, "crowd_max_replies": 1500, "fit_min_views": 150_000}
+LOOSE_FIT = {"fit_max_crowd": 35, "crowd_max_replies": 2000, "fit_min_views": 60_000}
 
 
 def log(msg):
@@ -116,9 +127,14 @@ async def search(topics, scrolls=(1, 2), pause=(30, 90)):
     async with _lock, async_playwright() as pw:
         ctx = await _context(pw, True)
         page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-        xhr = []
+        xhr, side = [], []
 
         async def on_resp(r):
+            if "exploreSidebarQuery" in r.url:
+                try:
+                    side.append(await r.json())
+                except Exception:
+                    pass
             if "SearchByRawQuery" in r.url:
                 try:
                     xhr.append(await r.json())
@@ -130,10 +146,12 @@ async def search(topics, scrolls=(1, 2), pause=(30, 90)):
         if "/login" in page.url or "/i/flow" in page.url:
             await ctx.close()
             raise RuntimeError("scout account is logged out")
-        order = list(topics)
-        random.shuffle(order)
-        for i, name in enumerate(order):
-            q, product = TOPICS[name]
+        plan = [(n, *TOPICS[n]) for n in topics if n in TOPICS]
+        if "trends" in topics:
+            for t in trend_names(side)[:TRENDS_PER_RUN]:
+                plan.append((f"trend:{t}", f'"{t}" lang:en -filter:replies min_faves:300 within_time:3h', "top"))
+        random.shuffle(plan)
+        for i, (name, q, product) in enumerate(plan):
             url = f"https://x.com/search?q={quote(q)}&src=typed_query" + ("&f=live" if product == "live" else "")
             xhr.clear()
             resp = await page.goto(url, wait_until="domcontentloaded")
@@ -152,12 +170,27 @@ async def search(topics, scrolls=(1, 2), pause=(30, 90)):
                     found[p["id"]] = p
                     new += 1
             log(f"search {name}: {len(got)} posts, {new} new")
-            if i < len(order) - 1:
+            if i < len(plan) - 1:
                 wait = random.randint(*pause)
                 log(f"pause {wait}s")
                 await asyncio.sleep(wait)
         await ctx.close()
     return list(found.values())
+
+
+def trend_names(payloads):
+    """Trend names from exploreSidebarQuery; politics and hashtags (18+ spam lives there) are skipped."""
+    out = []
+    for d in payloads:
+        for ins in parse_v2._get(d, "data", "explore_sidebar", "timeline", "instructions") or []:
+            for e in ins.get("entries") or []:
+                for it in parse_v2._get(e, "content", "items") or []:
+                    c = parse_v2._get(it, "item", "content") or {}
+                    name, ctx = c.get("name") or "", parse_v2._get(c, "trend_metadata", "domain_context") or ""
+                    if c.get("__typename") == "TimelineTrend" and name and not name.startswith("#") \
+                            and "Politics" not in ctx and not SKIP_WORDS.search(name):
+                        out.append(name)
+    return list(dict.fromkeys(out))
 
 
 # ---------- scoring ----------
@@ -167,8 +200,8 @@ def score_all(posts):
         t = {"views": p["views"], "likes": p["likes"], "replies": p["replies"], "reposts": p["reposts"],
              "bookmarks": p["bookmarks"], "age_min": p["age_min"]}
         p["s"] = scoring.score(t, {"followers": p["author"]["followers"]})
-        p["fit"] = scoring.reply_fit(t)
-        p["rv"] = scoring.reply_value(t)
+        p["fit"] = scoring.reply_fit(t, AUTO_FIT)
+        p["rv"] = scoring.reply_value(t, {"crowd_max_replies": AUTO_FIT["crowd_max_replies"]})
     return posts
 
 
@@ -179,7 +212,7 @@ def pick_candidates(posts, done, top=TOP_CANDIDATES):
     pool = strict
     if len(strict) < 4:
         loose = [p for p in posts if ok(p) and not p["fit"]["ok"]
-                 and scoring.reply_fit({**p, "age_min": p["age_min"]}, scoring.FEED_FIT)["ok"]]
+                 and scoring.reply_fit(p, LOOSE_FIT)["ok"]]
         for p in loose:
             p["relaxed"] = True
         pool = strict + loose
@@ -386,13 +419,13 @@ async def run(topics, n_range, pause=(30, 90), dry=True):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--topics", default="ai,bignews,gamedev,trash")
+    ap.add_argument("--topics", default="ai,gamedev,viral,viralmedia,viralaccounts,trends")
     ap.add_argument("--replies", default="2-3", help="random range, e.g. 4-8")
     ap.add_argument("--pause", default="30-90", help="seconds between searches")
     a = ap.parse_args(argv)
     lo, hi = (int(x) for x in a.replies.split("-"))
     plo, phi = (int(x) for x in a.pause.split("-"))
-    topics = [t for t in a.topics.split(",") if t in TOPICS]
+    topics = [t for t in a.topics.split(",") if t in TOPICS or t == "trends"]
     out = asyncio.run(run(topics, (lo, hi), (plo, phi), dry=True))
     print(json.dumps(out["stats"], ensure_ascii=False))
     for r in out["replies"]:
