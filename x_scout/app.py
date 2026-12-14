@@ -1,3 +1,4 @@
+import os
 import asyncio
 import threading
 import webbrowser
@@ -130,7 +131,7 @@ async def reanalyze(run_id: int):
 @app.post("/api/type")
 def type_reply(body: dict = Body(...)):
     """Queue a reply draft for the extension; the page then opens the post in a new tab of the owner's Chrome."""
-    item = {k: body.get(k) for k in ("run_id", "id", "url", "key", "stage", "author", "draft")}
+    item = {k: body.get(k) for k in ("run_id", "id", "url", "key", "stage", "author", "draft", "auto")}
     if not item["id"] or not (item["draft"] or "").strip():
         raise HTTPException(400, "id and draft are required")
     item["draft"] = item["draft"].strip()
@@ -150,12 +151,12 @@ def type_next(post_id: str):
     it = typer.take(post_id)
     if not it:
         raise HTTPException(404, "nothing queued for this post")
-    return {k: it[k] for k in ("id", "draft", "own_handle")}
+    return {"id": it["id"], "draft": it["draft"], "own_handle": it["own_handle"], "auto": bool(it.get("auto"))}
 
 
 @app.post("/api/type/status")
 def type_status(body: dict = Body(...)):
-    typer.report(str(body.get("id") or ""), body.get("status"), body.get("typed"), body.get("error"))
+    typer.report(str(body.get("id") or ""), body.get("status"), body.get("typed"), body.get("error"), bool(body.get("alarm")))
     return {"ok": True}
 
 
@@ -309,7 +310,8 @@ async def post_reanalyze(key: str):
 
 def main():
     url = f"http://127.0.0.1:{PORT}"
-    threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+    if not os.getenv("X_SCOUT_NO_BROWSER"):  # launchd keeps the server up without opening a tab on every start
+        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     print(f"x-scout on {url}  (Ctrl+C to stop)")
     uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
 

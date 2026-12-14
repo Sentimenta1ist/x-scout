@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "x-scout typer",
-  "version": "0.3.1",
-  "description": "Types an x-scout reply draft into X's reply box key by key. You read it and press Reply yourself.",
+  "version": "0.4.0",
+  "description": "Types an x-scout reply draft into X's reply box. Manual drafts wait for your Reply click; auto drafts are sent with a trusted click.",
   "host_permissions": [
     "http://localhost:8765/*"
   ],
@@ -29,5 +29,8 @@
       "run_at": "document_idle",
       "world": "MAIN"
     }
+  ],
+  "permissions": [
+    "debugger"
   ]
 }

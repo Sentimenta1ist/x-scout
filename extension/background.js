@@ -1,9 +1,53 @@
-// Talks to the local x-scout server for the content script (a page on x.com can't call localhost itself).
+// Talks to the local x-scout server for the content script (a page on x.com can't call localhost itself), and for auto
+// drafts gives trusted input through the debugger protocol: a click and inserted text are real input events (isTrusted),
+// unlike element.click(), which X flagged as "probable spam" (2026-11-20). The real mouse is never moved.
 const API = "http://localhost:8765";
+const armed = new Map(); // tab id → time a draft was handed to it; input is allowed only there, for 5 minutes
 
-chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+async function cdp(tabId, fn) {
+  const target = { tabId };
+  await chrome.debugger.attach(target, "1.3");
+  try {
+    return await fn((method, params) => chrome.debugger.sendCommand(target, method, params));
+  } finally {
+    await chrome.debugger.detach(target).catch(() => {});
+  }
+}
+
+async function input(msg, tabId) {
+  const t = armed.get(tabId);
+  if (!t || Date.now() - t > 5 * 60 * 1000) throw new Error("no live x-scout job on this tab");
+  if (msg.input === "close") {
+    armed.delete(tabId);
+    await chrome.tabs.remove(tabId);
+    return {};
+  }
+  return cdp(tabId, async (send) => {
+    if (msg.input === "click") {
+      const p = { x: msg.x, y: msg.y, button: "left", clickCount: 1 };
+      await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: msg.x, y: msg.y });
+      await send("Input.dispatchMouseEvent", { type: "mousePressed", ...p });
+      await new Promise((r) => setTimeout(r, 60 + Math.random() * 80));
+      await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...p });
+    } else if (msg.input === "text") {
+      await send("Input.insertText", { text: String(msg.text || "") });
+    }
+    return {};
+  });
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  const tabId = sender.tab && sender.tab.id;
+  if (msg.input) {
+    input(msg, tabId).then((d) => reply({ ok: true, data: d })).catch((e) => reply({ ok: false, error: String(e) }));
+    return true;
+  }
   fetch(API + msg.path, msg.body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(msg.body) } : {})
-    .then(async (r) => reply({ ok: r.ok, data: r.ok ? await r.json() : null }))
+    .then(async (r) => {
+      const data = r.ok ? await r.json() : null;
+      if (r.ok && msg.path.startsWith("/api/type/next/") && tabId != null) armed.set(tabId, Date.now());
+      reply({ ok: r.ok, data });
+    })
     .catch((e) => reply({ ok: false, error: String(e) }));
   return true; // async reply
 });

@@ -25,7 +25,7 @@ class Typer:
         """The extension asks for the draft of the post its tab opened. → item or None."""
         return self.pending.get(post_id)
 
-    def report(self, post_id, status, typed=None, error=None):
+    def report(self, post_id, status, typed=None, error=None, alarm=False):
         if status not in STATUSES:
             return
         it = self.pending.get(post_id) or {}
@@ -35,6 +35,8 @@ class Typer:
             self.state["exact"] = typed.strip() == (it.get("draft") or "").strip()
         if error:
             self.state["error"] = str(error)[:200]
+        if alarm:
+            self.state["alarm"] = True
         if status == "already" and it:
             db.log_sent(it["run_id"], it, None, "already")
             if it.get("key"):

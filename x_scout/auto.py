@@ -352,9 +352,104 @@ def final_text(pick, verdict):
     return None
 
 
+# ---------- send (main account, his own Chrome, through the typer extension) ----------
+
+API = f"http://localhost:{config.PORT}"
+PAUSED = AUTO / "PAUSED"          # kill switch: while this file exists nothing is sent
+DAILY_CAP = 16
+MAX_AGE_AT_SEND = 200             # minutes; older posts are skipped at send time
+
+
+def http(method, path, body=None, timeout=10):
+    import urllib.request
+    req = urllib.request.Request(API + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"content-type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read() or b"null")
+
+
+def idle_seconds():
+    """Seconds since the last keyboard or mouse input on this mac."""
+    out = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True).stdout
+    m = re.search(r'"HIDIdleTime" = (\d+)', out)
+    return int(m.group(1)) / 1e9 if m else 999
+
+
+def wait_idle(min_idle=60, max_wait=30 * 60):
+    """He may be typing in Chrome: a new tab would take his focus. Wait until he has been idle for a minute."""
+    end = time.time() + max_wait
+    while time.time() < end:
+        if idle_seconds() >= min_idle:
+            return True
+        time.sleep(20)
+    return False
+
+
+def sent_today():
+    with db.conn() as c:
+        return c.execute("select count(*) from auto_replies where status='sent' and sent_at >= date('now')").fetchone()[0]
+
+
+def pause_auto(reason):
+    PAUSED.write_text(f"{datetime.now():%Y-%m-%d %H:%M} {reason}\n")
+    log(f"AUTO PAUSED: {reason}")
+
+
+def send_one(row):
+    """Queue the approved text, open the post in his Chrome without raising it, wait for the extension. → state dict."""
+    http("POST", "/api/type", {"id": row["post_id"], "url": row["url"], "author": row["author"], "stage": "auto",
+                               "draft": row["text"], "auto": True})
+    subprocess.run(["open", "-g", "-a", "Google Chrome", row["url"] + "#xscout"], check=True)
+    end, state = time.time() + 180, {}
+    while time.time() < end:
+        time.sleep(2)
+        state = http("GET", "/api/type") or {}
+        if state.get("id") == row["post_id"] and state.get("status") in ("sent", "error", "already"):
+            return state
+    return {"status": "error", "error": "no answer from the extension in 3 min (is Chrome running, extension on?)"}
+
+
+def send_all(run_id, rows, cap=DAILY_CAP):
+    errors, sent = 0, 0
+    for i, row in enumerate(rows):
+        if PAUSED.exists():
+            log(f"paused: {PAUSED.read_text().strip()}")
+            break
+        if sent_today() >= cap:
+            log(f"daily cap {cap} reached")
+            break
+        if not wait_idle():
+            log("he was busy at the computer for 30 min, rest of the run skipped")
+            break
+        created = datetime.fromisoformat(row["created_at"]) if row.get("created_at") else None
+        if created and (datetime.now(timezone.utc) - created).total_seconds() / 60 > MAX_AGE_AT_SEND:
+            log(f"skip {row['url']}: older than {MAX_AGE_AT_SEND} min now")
+            continue
+        st = send_one(row)
+        status = {"sent": "sent", "already": "already"}.get(st.get("status"), "error")
+        with db.conn() as c:
+            c.execute("update auto_replies set status=?, sent_at=?, reason=coalesce(reason,'') || ? where run_id=? and post_id=?",
+                      (status, db.now_iso() if status == "sent" else None,
+                       f" | send error: {st.get('error')}" if status == "error" else "", run_id, row["post_id"]))
+        log(f"{status}: {row['url']} · {row['text']}" + (f" · {st.get('error')}" if status == "error" else ""))
+        if st.get("alarm"):
+            pause_auto(f"X warning after reply to {row['url']}")
+            break
+        errors = errors + 1 if status == "error" else 0
+        if errors >= 2:
+            pause_auto("2 send errors in a row: " + str(st.get("error")))
+            break
+        sent += status == "sent"
+        if i < len(rows) - 1:
+            wait = random.randint(60, 180)
+            log(f"pause {wait}s")
+            time.sleep(wait)
+    return sent
+
+
 # ---------- run ----------
 
-async def run(topics, n_range, pause=(30, 90), dry=True):
+async def run(topics, n_range, pause=(30, 90), dry=True, cap=DAILY_CAP):
     init_db()
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
     run_dir = AUTO / run_id
@@ -376,7 +471,7 @@ async def run(topics, n_range, pause=(30, 90), dry=True):
         log(f"{len(posts)} posts, {stats['fit']} pass reply checks, {len(cands)} candidates")
         n = min(random.randint(*n_range), len(cands))
         stats["n"] = n
-        result = []
+        result, picks = [], []
         if n:
             fetch_media(cands, run_dir)
             picks = agent1(cands, n, run_dir)
@@ -399,6 +494,12 @@ async def run(topics, n_range, pause=(30, 90), dry=True):
                               (run_id, p["id"], p["url"], p["author"]["handle"], k["mode"], k["a"], k["b"], v["verdict"],
                                v["reason"], text, ("dry" if dry else "approved") if text else "skipped"))
         stats["approved"] = sum(1 for r in result if r["final"])
+        if not dry:
+            to_send = [{"post_id": cands[k["n"] - 1]["id"], "url": cands[k["n"] - 1]["url"], "author": r["author"],
+                        "created_at": cands[k["n"] - 1]["created_at"], "text": r["final"]}
+                       for k, r in zip(picks, result) if r["final"]]
+            random.shuffle(to_send)
+            stats["sent"] = send_all(run_id, to_send, cap)
         out = {"run": run_id, "stats": stats, "replies": result,
                "candidates": [{"n": i, "url": p["url"], "author": p["author"]["handle"], "followers": p["author"]["followers"],
                                "age_min": p["age_min"], "views": p["views"], "replies": p["replies"], "rv": p["rv"]["score"],
@@ -422,11 +523,22 @@ def main(argv=None):
     ap.add_argument("--topics", default="ai,gamedev,viral,viralmedia,viralaccounts,trends")
     ap.add_argument("--replies", default="2-3", help="random range, e.g. 4-8")
     ap.add_argument("--pause", default="30-90", help="seconds between searches")
+    ap.add_argument("--send", action="store_true", help="send approved replies from the main account (default: dry run)")
+    ap.add_argument("--jitter", default="0-0", help="minutes to sleep before starting, e.g. 0-30 for cron runs")
+    ap.add_argument("--cap", type=int, default=DAILY_CAP, help="max auto replies sent per day")
     a = ap.parse_args(argv)
+    jlo, jhi = (int(x) for x in a.jitter.split("-"))
+    if jhi:
+        j = random.randint(jlo * 60, jhi * 60)
+        log(f"start in {j // 60} min")
+        time.sleep(j)
+    if PAUSED.exists():
+        log(f"auto is paused, nothing done: {PAUSED.read_text().strip()}")
+        return 0
     lo, hi = (int(x) for x in a.replies.split("-"))
     plo, phi = (int(x) for x in a.pause.split("-"))
     topics = [t for t in a.topics.split(",") if t in TOPICS or t == "trends"]
-    out = asyncio.run(run(topics, (lo, hi), (plo, phi), dry=True))
+    out = asyncio.run(run(topics, (lo, hi), (plo, phi), dry=not a.send, cap=a.cap))
     print(json.dumps(out["stats"], ensure_ascii=False))
     for r in out["replies"]:
         print(f"\n{r['post']}  @{r['author']} ({r['followers']})  {r['age_min']:.0f}m  {r['views']} views  rv {r['rv']}")
