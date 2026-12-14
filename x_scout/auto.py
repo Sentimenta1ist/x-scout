@@ -300,7 +300,7 @@ def recent_lines(limit=30):
     with db.conn() as c:
         auto = [r[0] for r in c.execute("select final_text from auto_replies where status='sent' order by sent_at desc limit ?",
                                         (limit,))]
-    items = (auto + sent)[:limit]
+    items = list(dict.fromkeys(auto + sent))[:limit]  # the sent table also holds auto replies
     return "RECENT SENT REPLIES (newest first):\n" + ("\n".join(f"- {t}" for t in items) if items else "- none yet")
 
 
