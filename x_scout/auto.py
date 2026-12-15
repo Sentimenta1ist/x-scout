@@ -368,23 +368,6 @@ def http(method, path, body=None, timeout=10):
         return json.loads(r.read() or b"null")
 
 
-def idle_seconds():
-    """Seconds since the last keyboard or mouse input on this mac."""
-    out = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True).stdout
-    m = re.search(r'"HIDIdleTime" = (\d+)', out)
-    return int(m.group(1)) / 1e9 if m else 999
-
-
-def wait_idle(min_idle=60, max_wait=30 * 60):
-    """He may be typing in Chrome: a new tab would take his focus. Wait until he has been idle for a minute."""
-    end = time.time() + max_wait
-    while time.time() < end:
-        if idle_seconds() >= min_idle:
-            return True
-        time.sleep(20)
-    return False
-
-
 def sent_today():
     with db.conn() as c:
         return c.execute("select count(*) from auto_replies where status='sent' and sent_at >= date('now')").fetchone()[0]
@@ -417,9 +400,6 @@ def send_all(run_id, rows, cap=DAILY_CAP):
             break
         if sent_today() >= cap:
             log(f"daily cap {cap} reached")
-            break
-        if not wait_idle():
-            log("he was busy at the computer for 30 min, rest of the run skipped")
             break
         created = datetime.fromisoformat(row["created_at"]) if row.get("created_at") else None
         if created and (datetime.now(timezone.utc) - created).total_seconds() / 60 > MAX_AGE_AT_SEND:
