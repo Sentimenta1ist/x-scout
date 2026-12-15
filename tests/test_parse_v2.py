@@ -33,3 +33,14 @@ def test_ssr_payload_from_html():
     html = f'<script>($R=>$R[29].next($R[30]={{kind:1}},result:$R[31]={{kind:0,value:"{js}"}}))</script>'
     [pl] = parse_v2.ssr_payloads(html)
     assert parse_v2.posts(pl)[0]["id"] == "100"
+
+
+def test_posts_item_content_key():
+    """2026-12-15: X renamed the entry key content → itemContent."""
+    payload = {"data": {"search_by_raw_query": {"search_timeline": {"timeline": {"instructions": [
+        {"entries": [
+            {"entry_id": "t-100", "content": {"itemContent": {"tweet_results": {"result": TWEET}}}},
+            {"entry_id": "m-1", "content": {"items": [{"item": {"itemContent": {"tweet_results": {"result": {**TWEET, "rest_id": "101"}}}}}]}},
+        ]}
+    ]}}}}}
+    assert [p["id"] for p in parse_v2.posts(payload)] == ["100", "101"]

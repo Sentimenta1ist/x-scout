@@ -137,7 +137,9 @@ def posts(payload, now=None):
             entries.append(ins["entry"])
         for e in entries:
             c = e.get("content") or {}
-            items = [c.get("content")] + [_get(i, "item", "content") for i in c.get("items") or []]
+            # X renamed content → itemContent in 2026-12; read both
+            items = [c.get("itemContent") or c.get("content")] + [
+                _get(i, "item", "itemContent") or _get(i, "item", "content") for i in c.get("items") or []]
             for it in items:
                 r = _get(it, "tweet_results", "result")
                 if r and (p := tweet(r, now)):
