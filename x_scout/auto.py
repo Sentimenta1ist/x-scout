@@ -304,13 +304,13 @@ def recent_lines(limit=30):
     return "RECENT SENT REPLIES (newest first):\n" + ("\n".join(f"- {t}" for t in items) if items else "- none yet")
 
 
-def agent1(cands, n, run_dir):
+def agent1(cands, n, run_dir, feedback="", tag=""):
     refs = (PROMPTS / "references.md").read_text()
     body = "\n\n".join(post_block(i, p) for i, p in enumerate(cands, 1))
-    prompt = f"N = {n}\n\n{refs}\n{recent_lines()}\n\nPOSTS:\n\n{body}"
-    (run_dir / "agent1_prompt.txt").write_text(prompt)
+    prompt = f"N = {n}\n\n{refs}\n{recent_lines()}\n\nPOSTS:\n\n{body}" + (f"\n\n{feedback}" if feedback else "")
+    (run_dir / f"agent1{tag}_prompt.txt").write_text(prompt)
     out = claude(prompt, (PROMPTS / "agent1.md").read_text(), run_dir)
-    (run_dir / "agent1_out.txt").write_text(out)
+    (run_dir / f"agent1{tag}_out.txt").write_text(out)
     picks = []
     for line in out.splitlines():
         parts = [x.strip() for x in line.split("|")]
@@ -320,15 +320,15 @@ def agent1(cands, n, run_dir):
     return picks
 
 
-def agent2(cands, picks, run_dir):
+def agent2(cands, picks, run_dir, tag=""):
     refs = (PROMPTS / "references.md").read_text()
     blocks = []
     for k in picks:
         blocks.append(post_block(k["n"], cands[k["n"] - 1]) + f"\nMODE: {k['mode']}\nA: {k['a']}\nB: {k['b']}")
     prompt = f"{refs}\n{recent_lines()}\n\nDRAFTS:\n\n" + "\n\n".join(blocks)
-    (run_dir / "agent2_prompt.txt").write_text(prompt)
+    (run_dir / f"agent2{tag}_prompt.txt").write_text(prompt)
     out = claude(prompt, (PROMPTS / "agent2.md").read_text(), run_dir)
-    (run_dir / "agent2_out.txt").write_text(out)
+    (run_dir / f"agent2{tag}_out.txt").write_text(out)
     verdicts, repeat = {}, None
     for line in out.splitlines():
         parts = [x.strip() for x in line.split("|")]
@@ -339,6 +339,36 @@ def agent2(cands, picks, run_dir):
         if m and len(parts) >= 2:
             verdicts[int(m.group(1))] = {"verdict": parts[1], "reason": parts[2] if len(parts) > 2 else ""}
     return verdicts, repeat
+
+
+REDO_ROUNDS = 2
+
+
+def redo_rejected(cands, picks, verdicts, run_dir, rounds=REDO_ROUNDS):
+    """A draft the editor skips goes back to the writer with the reason: a new angle on the same post,
+    or another post from the list when the reason is the post itself. → (picks, verdicts, redone count)"""
+    redone = 0
+    for rnd in range(1, rounds + 1):
+        ok = [k for k in picks if final_text(k, verdicts.get(k["n"], {}))]
+        bad = [k for k in picks if k not in ok]
+        if not bad:
+            break
+        done = {k["n"] for k in ok}
+        lines = [f"#{k['n']} @{cands[k['n'] - 1]['author']['handle']}: A: {k['a']} / B: {k['b']} → editor: "
+                 f"{verdicts.get(k['n'], {}).get('verdict', 'SKIP')} {verdicts.get(k['n'], {}).get('reason', '')}" for k in bad]
+        feedback = ("EDITOR REJECTED THESE DRAFTS, redo them (N above = how many to redo):\n" + "\n".join(lines) +
+                    "\nWrite a new pair with a different angle for the same post. When the reason is the post itself "
+                    "(politics, crowded thread, nothing fresh left to say), pick another post from the list instead."
+                    + (f"\nDo not pick {', '.join(f'#{n}' for n in sorted(done))}: already approved." if done else ""))
+        new = [k for k in agent1(cands, len(bad), run_dir, feedback, f"_redo{rnd}") if k["n"] not in done]
+        log(f"redo {rnd}: {len(bad)} rejected, writer gave {len(new)} new")
+        if not new:
+            break
+        v2, _ = agent2(cands, new, run_dir, f"_redo{rnd}")
+        verdicts = {**{k["n"]: verdicts[k["n"]] for k in ok}, **v2}
+        picks = ok + new
+        redone += len(new)
+    return picks, verdicts, redone
 
 
 def final_text(pick, verdict):
@@ -458,6 +488,7 @@ async def run(topics, n_range, pause=(30, 90), dry=True, cap=DAILY_CAP):
             log(f"agent1 picked {len(picks)}")
             verdicts, repeat = agent2(cands, picks, run_dir) if picks else ({}, None)
             stats["repeat"] = repeat
+            picks, verdicts, stats["redone"] = redo_rejected(cands, picks, verdicts, run_dir)
             for k in picks:
                 p, v = cands[k["n"] - 1], verdicts.get(k["n"], {"verdict": "SKIP: no verdict", "reason": ""})
                 text = final_text(k, v)
