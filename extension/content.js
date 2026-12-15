@@ -119,7 +119,9 @@
           await sleep(rand(1500, 3000));
           return input("close");
         }
-        if (/probable spam|automated|try again later|something went wrong/i.test(document.body.innerText.slice(-20000))) {
+        // only X's own toasts and alerts: the page text also holds "Show probable spam" under every thread and post texts
+        const alerts = [...document.querySelectorAll('[data-testid="toast"], [role="alert"]')].map((a) => a.innerText).join(" ");
+        if (/automated|try again later|something went wrong|limit|restricted|suspended/i.test(alerts)) {
           return finish("error", { error: "X showed a warning after Reply", alarm: true });
         }
       }
