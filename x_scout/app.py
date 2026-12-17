@@ -141,6 +141,35 @@ def type_reply(body: dict = Body(...)):
     return {"ok": True, "url": item["url"]}
 
 
+EXT_MANIFESTS = {"typer": ROOT / "extension" / "manifest.json",
+                 "radar": ROOT.parent / "x-viral-radar" / "manifest.json"}
+EXT_SEEN = {}  # name → {"version", "at"}: what actually runs in Chrome, reported by the extensions
+
+
+def _disk_version(name):
+    import json
+    try:
+        return json.loads(EXT_MANIFESTS[name].read_text())["version"]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@app.get("/api/ext/{name}")
+def ext_check(name: str, v: str = ""):
+    """Extensions call this every minute with their version; a different version on disk (after git pull) → they reload."""
+    if name not in EXT_MANIFESTS:
+        raise HTTPException(404)
+    import time
+    if v:
+        EXT_SEEN[name] = {"version": v, "at": time.time()}
+    return {"disk": _disk_version(name)}
+
+
+@app.get("/api/ext")
+def ext_status():
+    return {n: {"disk": _disk_version(n), **EXT_SEEN.get(n, {})} for n in EXT_MANIFESTS}
+
+
 @app.get("/api/type")
 def type_state():
     return typer.state

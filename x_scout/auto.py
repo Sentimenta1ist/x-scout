@@ -529,6 +529,33 @@ async def run(topics, n_range, pause=(30, 90), dry=True, cap=DAILY_CAP):
                       (db.now_iso(), status, json.dumps(stats), run_id))
 
 
+HOST = AUTO / "HOST"  # the one mac allowed to send: hardware UUID (+ name), in x-scout-data so both macs see it
+
+
+def mac_id():
+    out = subprocess.run(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], capture_output=True, text=True).stdout
+    m = re.search(r'"IOPlatformUUID" = "([^"]+)"', out)
+    return m.group(1) if m else ""
+
+
+def is_send_host():
+    return HOST.exists() and HOST.read_text().split()[0] == mac_id()
+
+
+def sync_data(msg):
+    """Commit and push data/ (x-scout-data) so another mac can pick up from here. Best effort: a failure only logs."""
+    d = str(config.DATA)
+    try:
+        subprocess.run(["git", "-C", d, "add", "-A"], check=True, capture_output=True)
+        if subprocess.run(["git", "-C", d, "diff", "--cached", "--quiet"]).returncode:
+            subprocess.run(["git", "-C", d, "commit", "-qm", msg], check=True, capture_output=True)
+        r = subprocess.run(["git", "-C", d, "push", "-q"], capture_output=True, text=True, timeout=60)
+        if r.returncode:
+            log(f"data push failed: {r.stderr.strip()[:200]}")
+    except Exception as e:  # noqa: BLE001
+        log(f"data sync failed: {e}")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--topics", default="ai,gamedev,viral,viralmedia,viralaccounts,trends")
@@ -546,10 +573,16 @@ def main(argv=None):
     if PAUSED.exists():
         log(f"auto is paused, nothing done: {PAUSED.read_text().strip()}")
         return 0
+    if a.send and not is_send_host():
+        log(f"this mac is not the send host ({HOST.read_text().strip() if HOST.exists() else 'no data/auto/HOST'}), "
+            "nothing done; scripts/bootstrap.sh on this mac makes it the host")
+        return 0
     lo, hi = (int(x) for x in a.replies.split("-"))
     plo, phi = (int(x) for x in a.pause.split("-"))
     topics = [t for t in a.topics.split(",") if t in TOPICS or t == "trends"]
     out = asyncio.run(run(topics, (lo, hi), (plo, phi), dry=not a.send, cap=a.cap))
+    if a.send:
+        sync_data(f"auto: run {out.get('run', '')}")
     print(json.dumps(out["stats"], ensure_ascii=False))
     for r in out["replies"]:
         print(f"\n{r['post']}  @{r['author']} ({r['followers']})  {r['age_min']:.0f}m  {r['views']} views  rv {r['rv']}")

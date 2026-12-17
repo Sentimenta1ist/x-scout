@@ -51,3 +51,19 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     .catch((e) => reply({ ok: false, error: String(e) }));
   return true; // async reply
 });
+
+// Self-update: after git pull the manifest on disk has a new version; the server reports it and the extension reloads
+// itself (chrome.runtime.reload rereads an unpacked extension from disk). Also tells x-scout which version runs here.
+const EXT_NAME = "typer";
+async function checkUpdate() {
+  try {
+    const mine = chrome.runtime.getManifest().version;
+    const r = await fetch(`http://localhost:8765/api/ext/${EXT_NAME}?v=${encodeURIComponent(mine)}`);
+    const { disk } = await r.json();
+    if (disk && disk !== mine) chrome.runtime.reload();
+  } catch (e) { /* x-scout off: nothing to do */ }
+}
+chrome.alarms.create("xscout-update", { periodInMinutes: 1 });
+chrome.alarms.onAlarm.addListener((a) => { if (a.name === "xscout-update") checkUpdate(); });
+chrome.runtime.onStartup.addListener(checkUpdate);
+checkUpdate();
