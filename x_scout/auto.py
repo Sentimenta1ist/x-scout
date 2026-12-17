@@ -121,7 +121,7 @@ def replied_targets():
 
 async def search(topics, scrolls=(1, 2), pause=(30, 90)):
     from playwright.async_api import async_playwright
-    from .browser import _context, _lock
+    from .browser import _context, _lock, logged_out
 
     found = {}
     async with _lock, async_playwright() as pw:
@@ -143,7 +143,7 @@ async def search(topics, scrolls=(1, 2), pause=(30, 90)):
         page.on("response", on_resp)
         await page.goto("https://x.com/home", wait_until="domcontentloaded")
         await page.wait_for_timeout(random.randint(4000, 8000))
-        if "/login" in page.url or "/i/flow" in page.url:
+        if logged_out(page.url):
             await ctx.close()
             raise RuntimeError("scout account is logged out")
         plan = [(n, *TOPICS[n]) for n in topics if n in TOPICS]

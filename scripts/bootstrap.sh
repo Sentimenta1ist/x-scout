@@ -19,7 +19,9 @@ if [[ ${1:-} != --check ]]; then
   fi
   [[ -d "/Applications/Google Chrome.app" ]] || { echo "install Google Chrome first: https://www.google.com/chrome/"; exit 1; }
   command -v claude >/dev/null || { echo "install Claude Code (npm i -g @anthropic-ai/claude-code or https://claude.com/claude-code), run claude once to log in, then run this again"; exit 1; }
-  ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -T git@github.com 2>&1 | grep -q "successfully authenticated" \
+  # github's ssh -T always exits 1, so with pipefail check its output, not the pipe status
+  gh_ssh=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -T git@github.com 2>&1)
+  [[ $gh_ssh == *"successfully authenticated"* ]] \
     || { echo "no GitHub ssh access: add this mac's key (ssh-keygen -t ed25519, then github.com/settings/keys)"; exit 1; }
 
   step "2. code and data"

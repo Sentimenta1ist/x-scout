@@ -9,7 +9,7 @@ import re
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from playwright.async_api import async_playwright
 
@@ -17,6 +17,12 @@ from .config import BROWSER_PROFILE
 from .parse import post_detail, posts_from_search, profile_from_user, timeline_page
 
 _lock = asyncio.Lock()  # one Chrome per profile dir at a time
+
+
+def logged_out(url):
+    """X sends a guest to the landing page at / or to a login flow (/login, /i/flow, /i/jf/onboarding)."""
+    path = urlparse(url).path
+    return path == "/" or path.startswith(("/login", "/i/flow", "/i/jf/"))
 
 
 class NeedLogin(Exception):
@@ -172,7 +178,7 @@ async def _search_one(page, mode, query, target, log, budget):
         url = f"https://x.com/search?q={quote(query)}&src=typed_query" + ("&f=live" if mode == "live" else "")
         await page.goto(url, wait_until="domcontentloaded")
         await asyncio.sleep(random.uniform(3, 5))
-        if "/login" in page.url or "/i/flow" in page.url:
+        if logged_out(page.url):
             raise NeedLogin()
         stale = 0
         while len(batch) < target and stale < 3:
@@ -268,7 +274,7 @@ class Session:
         try:
             await self.page.goto(url, wait_until="domcontentloaded")
             await asyncio.sleep(random.uniform(4, 6))
-            if "/login" in self.page.url or "/i/flow" in self.page.url:
+            if logged_out(self.page.url):
                 raise NeedLogin()
             for _ in range(scrolls):
                 if flags["limited"]:
@@ -390,7 +396,7 @@ async def _read_timeline(page, url, ops, handle, target, cutoff_iso, sink, log, 
     def check():
         if counted["limited"]:
             raise RateLimited()
-        if "/login" in page.url or "/i/flow" in page.url or counted["status"] == 401:
+        if logged_out(page.url) or counted["status"] == 401:
             raise NeedLogin()
 
     page.on("response", on_response)
@@ -474,7 +480,7 @@ async def scrape_post(post_id, sink, headless=True, log=print):
                 await asyncio.sleep(random.uniform(3, 5))
                 if flags["limited"]:
                     raise RateLimited()
-                if "/login" in page.url or "/i/flow" in page.url:
+                if logged_out(page.url):
                     raise NeedLogin()
                 if post_detail(payloads, post_id):
                     break
