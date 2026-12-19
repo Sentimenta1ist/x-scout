@@ -131,7 +131,7 @@ async def reanalyze(run_id: int):
 @app.post("/api/type")
 def type_reply(body: dict = Body(...)):
     """Queue a reply draft for the extension; the page then opens the post in a new tab of the owner's Chrome."""
-    item = {k: body.get(k) for k in ("run_id", "id", "url", "key", "stage", "author", "draft", "auto")}
+    item = {k: body.get(k) for k in ("run_id", "id", "url", "key", "stage", "author", "draft", "auto", "open")}
     if not item["id"] or not (item["draft"] or "").strip():
         raise HTTPException(400, "id and draft are required")
     item["draft"] = item["draft"].strip()
@@ -173,6 +173,12 @@ def ext_status():
 @app.get("/api/type")
 def type_state():
     return typer.state
+
+
+@app.get("/api/type/open")
+def type_open():
+    """The extension's background asks which post to open (in its own Chrome profile). → {"url": ... or null}"""
+    return {"url": typer.next_open()}
 
 
 @app.get("/api/type/next/{post_id}")

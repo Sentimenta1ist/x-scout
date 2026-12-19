@@ -4,6 +4,12 @@ extension takes the draft, types it into the reply box one key at a time and rep
 presses Reply himself: nothing clicks Reply or Post. The scout's browser profile is another X account and is never used
 for writing.
 
+Opening the post: with "open": true (auto runs, and anything that can't open a tab itself) the URL also goes to an
+open queue; the extension's background polls GET /api/type/open and opens it as the active tab of its own window (window not raised; X renders no reply box in a background tab)
+with chrome.tabs.create, one per poll, so it lands
+in the Chrome profile that has the extension, not in whatever window was last active (2026-12-19: `open -a` put auto
+posts into the work profile, where the extension isn't installed, and nothing was typed).
+
 Flow: POST /api/type (draft) → extension GET /api/type/next/{id} → status updates POST /api/type/status →
 Reply click POST /api/type/sent → `sent` table, card ticked.
 """
@@ -16,10 +22,20 @@ class Typer:
     def __init__(self):
         self.pending = {}  # post id → item waiting for its tab
         self.state = {"status": "idle"}
+        self.to_open = []  # URLs (with #xscout) for the extension to open in its own profile
+
 
     def queue(self, item):
         self.pending[item["id"]] = item
         self.state = {"status": "queued", "id": item["id"], "key": item.get("key")}
+        if item.get("open"):
+            url = item["url"].split("#")[0] + "#xscout"
+            if url not in self.to_open:
+                self.to_open.append(url)
+
+    def next_open(self):
+        """The extension polls this; one URL per call. → url or None."""
+        return self.to_open.pop(0) if self.to_open else None
 
     def take(self, post_id):
         """The extension asks for the draft of the post its tab opened. → item or None."""

@@ -409,10 +409,10 @@ def pause_auto(reason):
 
 
 def send_one(row):
-    """Queue the approved text, open the post in his Chrome without raising it, wait for the extension. → state dict."""
-    http("POST", "/api/type", {"id": row["post_id"], "url": row["url"], "author": row["author"], "stage": "auto",
-                               "draft": row["text"], "auto": True})
-    subprocess.run(["open", "-g", "-a", "Google Chrome", row["url"] + "#xscout"], check=True)
+    """Queue the approved text; the typer extension opens the post in a background tab of its own Chrome profile
+    (not `open -a`, which used whatever window was last active, e.g. the work profile) and sends it. → state dict."""
+    http("POST", "/api/type", {"run_id": row.get("run_id"), "id": row["post_id"], "url": row["url"], "author": row["author"],
+                               "stage": "auto", "draft": row["text"], "auto": True, "open": True})
     end, state = time.time() + 180, {}
     while time.time() < end:
         time.sleep(2)

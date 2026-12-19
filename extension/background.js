@@ -65,5 +65,25 @@ async function checkUpdate() {
 }
 chrome.alarms.create("xscout-update", { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === "xscout-update") checkUpdate(); });
+
+// Open queue: x-scout can't pick the Chrome profile (`open -a` takes the last active window, 2026-12-19 that was the work
+// profile without this extension), so it queues the post and the extension opens it here. The tab must be the active one
+// of its window (X doesn't render the reply box in a background tab), but the window is not raised. One post per poll:
+// a second active tab would push the first one into the background before it is typed.
+async function openQueued() {
+  let url;
+  try {
+    url = (await (await fetch(`${API}/api/type/open`)).json()).url;
+  } catch (e) { return; } // x-scout off
+  if (!url || !/^https:\/\/x\.com\//.test(url)) return;
+  try {
+    await chrome.tabs.create({ url, active: true });
+  } catch (e) {
+    await chrome.windows.create({ url, focused: false }); // no window of this profile open
+  }
+}
+chrome.alarms.create("xscout-open", { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener((a) => { if (a.name === "xscout-open") openQueued(); });
+openQueued();
 chrome.runtime.onStartup.addListener(checkUpdate);
 checkUpdate();
