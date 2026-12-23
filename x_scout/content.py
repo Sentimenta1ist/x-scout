@@ -279,7 +279,7 @@ def fact_check(items, today, src, run_dir, tag, limit=280):
     """→ items that may go out. A model checks claims against the notes, then code checks numbers and format."""
     if not items:
         return []
-    src = full_sources(items) or src
+    src = (full_sources(items) or src) + "\n\n=== already published by the author himself (newer than the notes)\n" + published()
     d = ask("factcheck", f"TODAY: {today:%A, %d %B %Y}\n\nSOURCES\n{src}\n\nTEXTS\n\n" + "\n\n".join(item_block(it) for it in items), run_dir, tag)
     said = {str(x.get("id")): x for x in d.get("items") or []}
     ok = []
@@ -395,7 +395,7 @@ def make_article(today, run_dir):
             d = ask("writer_article", f"{ctx}\n\n{notes}\n\nSOURCES\n{src}", run_dir, tag)
             it = {"key": "article", "id": None, "title": d["title"], "text": d["body"],
                   "data": {k: d.get(k) for k in ("facts", "cover", "images", "post", "topic")}}
-        d = ask("critic_article", f"{ctx}\n\nFACTS\n{json.dumps(it['data'].get('facts'), ensure_ascii=False)}\n\nARTICLE\nTitle: {it['title']}\n\n{it['text']}",
+        d = ask("critic_article", f"{ctx}\n\nFACTS\n{it['data'].get('extra') or json.dumps(it['data'].get('facts'), ensure_ascii=False)}\n\nARTICLE\nTitle: {it['title']}\n\n{it['text']}",
                 run_dir, tag + "_critic")
         it["data"]["critic"] = {k: d.get(k) for k in ("scores", "stopped_at", "weakest", "verdict", "why")}
         if str(d.get("verdict")).upper() == "KILL":
