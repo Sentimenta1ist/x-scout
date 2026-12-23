@@ -17,6 +17,7 @@ def test_redo_rewrites_rejected_and_keeps_approved(monkeypatch, tmp_path):
 
     monkeypatch.setattr(auto, "agent1", fake1)
     monkeypatch.setattr(auto, "agent2", lambda c, p, d, tag="": ({2: {"verdict": "SEND B", "reason": ""}}, None))
+    monkeypatch.setattr(auto, "critic", lambda c, p, v, d, tag="": v)
     monkeypatch.setattr(auto, "log", lambda m: None)
     picks2, v2, redone = auto.redo_rejected(cands, picks, verdicts, tmp_path)
     assert seen["n"] == 1 and "stock line" in seen["feedback"] and "Do not pick #1" in seen["feedback"]
@@ -28,6 +29,7 @@ def test_redo_stops_after_rounds(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(auto, "agent1", lambda *a, **k: calls.append(1) or [{"n": 1, "a": "x", "b": "y"}])
     monkeypatch.setattr(auto, "agent2", lambda *a, **k: ({1: {"verdict": "SKIP", "reason": "meh"}}, None))
+    monkeypatch.setattr(auto, "critic", lambda c, p, v, d, tag="": v)
     monkeypatch.setattr(auto, "log", lambda m: None)
     picks, v, _ = auto.redo_rejected([_c("a")], [{"n": 1, "a": "x", "b": "y"}], {1: {"verdict": "SKIP"}}, tmp_path)
     assert len(calls) == auto.REDO_ROUNDS and auto.final_text(picks[0], v[1]) is None

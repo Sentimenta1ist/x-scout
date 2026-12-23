@@ -30,11 +30,11 @@ Everything needed lives in two repos and this file. Logs: `~/Library/Logs/x-scou
 3. Timezone: System Settings → General → Date & Time must already show the local zone. Set it before step 6; if it changes later, reboot once (launchd's calendar timer keeps the zone it started with).
 4. Extensions in the main Chrome (the one logged into the main X account): `chrome://extensions` → Developer mode → Load unpacked → `~/dev/x-scout/extension` (typer, sends auto replies) and `~/dev/x-viral-radar` (feed radar). After any change in `extension/`, bump `version` in its manifest and press ↻.
 5. Scout account: `cd ~/dev/x-scout && uv run python scripts/login_scout.py`, log in to the scout (left) account. Never the main one.
-6. Background jobs: `~/dev/x-scout/scripts/install-mac.sh` — server on localhost:8765 (always on) and auto replies at 15:00 and 21:00 (start 0–30 min later, 4–6 posts to the writer, cap 12 a day).
+6. Background jobs: `~/dev/x-scout/scripts/install-mac.sh` — server on localhost:8765 (always on) and auto replies at 12:00, 18:00 and 23:00 (start 0–20 min later, 4–5 posts to the writer, cap 14 a day), own posts and the article draft at 20:00.
 7. Check: `uv run python -m x_scout.auto --replies 2-2` (dry run: searches, writes, nothing sent) → the log shows `search …: 20 posts`, then the drafts.
 
 ## Change the schedule or limits
 Edit `deploy/launchd/com.xscout.autoreply.plist` (hours, `--replies`, `--cap`), run `scripts/install-mac.sh` again, commit.
 
 ## Stop sending
-`touch data/auto/PAUSED` (the run also writes it itself after an X warning or 2 send errors); delete the file to resume.
+`touch data/auto/PAUSED` (the run also writes it itself after an X warning or 2 send errors); delete the file to resume. `data/auto/PAUSED_POSTS` stops only own posts; posts already in X's scheduler still go out (delete them there).

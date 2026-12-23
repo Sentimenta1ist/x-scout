@@ -51,7 +51,7 @@ step "checks"
 cd "$REPO"
 tz=$(readlink /etc/localtime | sed 's#.*/zoneinfo/##')
 [[ $tz == Europe/Dublin ]] && pass "timezone $tz" || fail "timezone is $tz, set Europe/Dublin in System Settings, then reboot and run with --check"
-for j in com.xscout.server com.xscout.autoreply; do
+for j in com.xscout.server com.xscout.autoreply com.xscout.content; do
   launchctl print "gui/$(id -u)/$j" >/dev/null 2>&1 && pass "launchd $j loaded" || fail "launchd $j not loaded (scripts/install-mac.sh)"
 done
 for i in {1..15}; do curl -s -o /dev/null localhost:8765 && break; sleep 1; done
@@ -98,4 +98,4 @@ echo "     already loaded → ↻ once on both; from typer 0.5.0 / radar 0.4.0 o
 
 step "result: ${#ok} ok, ${#bad} failed"
 (( ${#bad} )) && { for b in "${bad[@]}"; do echo "  ✗ $b"; done; exit 1; }
-echo "all set: auto replies at 15:00 and 21:00 (logs ~/Library/Logs/x-scout/autoreply.log)"
+echo "all set: auto replies at 12:00, 18:00, 23:00, own posts at 20:00 (logs ~/Library/Logs/x-scout/)"

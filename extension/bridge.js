@@ -6,7 +6,7 @@ window.addEventListener("message", (e) => {
   if (e.source !== window || !m) return;
   let msg = null;
   if (m.xs === "api" && typeof m.path === "string" && m.path.startsWith("/api/type/")) msg = { path: m.path, body: m.body };
-  else if (m.xs === "input" && ["click", "text", "close"].includes(m.action)) msg = { input: m.action, x: m.x, y: m.y, text: m.text };
+  else if (m.xs === "input" && ["click", "text", "hold", "close"].includes(m.action)) msg = { input: m.action, x: m.x, y: m.y, text: m.text };
   if (!msg) return;
   chrome.runtime.sendMessage(msg, (r) => {
     window.postMessage({ xs: "api-res", req: m.req, res: r || { ok: false } }, location.origin);

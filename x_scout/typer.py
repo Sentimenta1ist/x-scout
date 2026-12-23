@@ -10,6 +10,9 @@ with chrome.tabs.create, one per poll, so it lands
 in the Chrome profile that has the extension, not in whatever window was last active (2026-12-19: `open -a` put auto
 posts into the work profile, where the extension isn't installed, and nothing was typed).
 
+Own posts (content.py, POST /api/own): item["job"] is schedule | article | list, the tab gets #xscout=<id>. schedule goes
+through X's own scheduler, article only fills a draft (Publish is the owner's button), list reads the scheduled posts.
+
 Flow: POST /api/type (draft) → extension GET /api/type/next/{id} → status updates POST /api/type/status →
 Reply click POST /api/type/sent → `sent` table, card ticked.
 """
@@ -29,7 +32,7 @@ class Typer:
         self.pending[item["id"]] = item
         self.state = {"status": "queued", "id": item["id"], "key": item.get("key")}
         if item.get("open"):
-            url = item["url"].split("#")[0] + "#xscout"
+            url = item["url"].split("#")[0] + ("#xscout=" + item["id"] if item.get("job") else "#xscout")
             if url not in self.to_open:
                 self.to_open.append(url)
 
@@ -41,7 +44,7 @@ class Typer:
         """The extension asks for the draft of the post its tab opened. → item or None."""
         return self.pending.get(post_id)
 
-    def report(self, post_id, status, typed=None, error=None, alarm=False):
+    def report(self, post_id, status, typed=None, error=None, alarm=False, result=None):
         if status not in STATUSES:
             return
         it = self.pending.get(post_id) or {}
@@ -53,6 +56,12 @@ class Typer:
             self.state["error"] = str(error)[:200]
         if alarm:
             self.state["alarm"] = True
+        if it.get("job"):  # own posts (content.py): scheduled post, article draft, list. Not replies: nothing goes to `sent`.
+            if result is not None:
+                self.state["result"] = str(result)[:4000]
+            if status in ("sent", "error"):
+                self.pending.pop(post_id, None)
+            return
         if status == "already" and it:
             db.log_sent(it["run_id"], it, None, "already")
             if it.get("key"):

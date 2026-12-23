@@ -21,7 +21,7 @@ from urllib.parse import quote
 from . import config, db, scoring
 from . import parse_v2
 
-SCORING_VERSION = "v2-2026-12-14"
+SCORING_VERSION = "v3-2026-12-23"
 AUTO = config.DATA / "auto"
 PROMPTS = config.DATA / "prompts"
 
@@ -52,8 +52,12 @@ TOP_CANDIDATES = 12
 TRENDS_PER_RUN = 2
 # v2 (2026-12-14): the v1 crowd gate (< 10 replies per 10k views) dropped the biggest fresh posts (2.6M projected at
 # 12/10k). Gate looser, aim higher; reply_value still ranks with the crowd penalty. scoring_log keeps both versions.
-AUTO_FIT = {"fit_max_crowd": 25, "crowd_max_replies": 1500, "fit_min_views": 150_000}
-LOOSE_FIT = {"fit_max_crowd": 35, "crowd_max_replies": 2000, "fit_min_views": 60_000}
+# v3 (2026-12-23): 74 sent replies against their views. Under 6 replies per 10k views the median reply got ~1600 views, at 6-12
+# it got 254; under posts with 300+ replies ~470. Size of the post did not help. So a quiet thread first, size second;
+# LOOSE (close to v2) fills in when a run finds few.
+AUTO_FIT = {"fit_max_crowd": 8, "crowd_max_replies": 500, "fit_min_views": 100_000}
+LOOSE_FIT = {"fit_max_crowd": 15, "crowd_max_replies": 1000, "fit_min_views": 60_000}
+MIN_STRICT = 10
 
 
 def log(msg):
@@ -119,7 +123,9 @@ def replied_targets():
 
 # ---------- search (scout account, read only) ----------
 
-async def search(topics, scrolls=(1, 2), pause=(30, 90)):
+async def search(topics, scrolls=(1, 2), pause=(30, 90), queries=None):
+    """queries: other name → (query, product) pairs instead of TOPICS (own_stats reads our own replies this way)."""
+    known = queries or TOPICS
     from playwright.async_api import async_playwright
     from .browser import _context, _lock, logged_out
 
@@ -146,7 +152,7 @@ async def search(topics, scrolls=(1, 2), pause=(30, 90)):
         if logged_out(page.url):
             await ctx.close()
             raise RuntimeError("scout account is logged out")
-        plan = [(n, *TOPICS[n]) for n in topics if n in TOPICS]
+        plan = [(n, *known[n]) for n in topics if n in known]
         if "trends" in topics:
             for t in trend_names(side)[:TRENDS_PER_RUN]:
                 plan.append((f"trend:{t}", f'"{t}" lang:en -filter:replies min_faves:300 within_time:3h', "top"))
@@ -206,17 +212,17 @@ def score_all(posts):
 
 
 def pick_candidates(posts, done, top=TOP_CANDIDATES):
-    """Reply checks first; under 4 passing posts the looser feed checks fill in. One post per author."""
+    """Reply checks first; under MIN_STRICT passing posts the looser feed checks fill in. One post per author."""
     ok = lambda p: (p["lang"] == "en" and p["id"] not in done and not SKIP_WORDS.search(p["text"] or ""))
     strict = [p for p in posts if ok(p) and p["fit"]["ok"]]
     pool = strict
-    if len(strict) < 4:
+    if len({p["author"]["handle"].lower() for p in strict}) < MIN_STRICT:
         loose = [p for p in posts if ok(p) and not p["fit"]["ok"]
                  and scoring.reply_fit(p, LOOSE_FIT)["ok"]]
         for p in loose:
             p["relaxed"] = True
         pool = strict + loose
-    pool.sort(key=lambda p: (p["rv"]["score"], p["s"]["score"]), reverse=True)
+    pool.sort(key=lambda p: (not p.get("relaxed"), p["rv"]["score"], p["s"]["score"]), reverse=True)
     out, authors = [], set()
     for p in pool:
         if p["author"]["handle"].lower() in authors:
@@ -259,9 +265,9 @@ def fetch_media(posts, run_dir):
 
 # ---------- agents ----------
 
-def claude(prompt, system, cwd, model="opus", timeout=900):
+def claude(prompt, system, cwd, model="opus", timeout=900, tools="Read"):
     cmd = [config.claude_bin(), "-p", "--model", model, "--system-prompt", system,
-           "--tools", "Read", "--allowedTools", "Read", "--strict-mcp-config", "--setting-sources", "",
+           "--tools", tools, *(["--allowedTools", tools] if tools else []), "--strict-mcp-config", "--setting-sources", "",
            "--no-session-persistence", "--output-format", "json"]
     t0 = time.time()
     r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, cwd=cwd, timeout=timeout)
@@ -304,10 +310,16 @@ def recent_lines(limit=30):
     return "RECENT SENT REPLIES (newest first):\n" + ("\n".join(f"- {t}" for t in items) if items else "- none yet")
 
 
+def learned_block():
+    from .own_stats import learned
+    t = learned()
+    return f"\n{t}" if t else ""
+
+
 def agent1(cands, n, run_dir, feedback="", tag=""):
     refs = (PROMPTS / "references.md").read_text()
     body = "\n\n".join(post_block(i, p) for i, p in enumerate(cands, 1))
-    prompt = f"N = {n}\n\n{refs}\n{recent_lines()}\n\nPOSTS:\n\n{body}" + (f"\n\n{feedback}" if feedback else "")
+    prompt = f"N = {n}\n\n{refs}\n{recent_lines()}\n{learned_block()}\nPOSTS:\n\n{body}" + (f"\n\n{feedback}" if feedback else "")
     (run_dir / f"agent1{tag}_prompt.txt").write_text(prompt)
     out = claude(prompt, (PROMPTS / "agent1.md").read_text(), run_dir)
     (run_dir / f"agent1{tag}_out.txt").write_text(out)
@@ -341,6 +353,49 @@ def agent2(cands, picks, run_dir, tag=""):
     return verdicts, repeat
 
 
+def critic(cands, picks, verdicts, run_dir, tag=""):
+    """Last independent reader: sees only the post and the final text of what the editor approved. KEEP leaves the verdict,
+    EDIT becomes a REWRITE, KILL becomes a SKIP (redo_rejected then sends it back to the writer). Unsure output = no send."""
+    live = [(k, t) for k in picks if (t := final_text(k, verdicts.get(k["n"], {})))]
+    if not live:
+        return verdicts
+    prompt = f"{recent_lines()}\n{learned_block()}\nREPLIES:\n\n" + "\n\n".join(
+        post_block(k["n"], cands[k["n"] - 1]) + f"\nREPLY: {t}" for k, t in live)
+    out = claude(prompt, (PROMPTS / "critic_reply.md").read_text(), run_dir)
+    (run_dir / f"critic{tag}_out.txt").write_text(out)
+    said = {}
+    for line in out.splitlines():
+        parts = [x.strip() for x in line.split("|")]
+        if (m := re.match(r"#?(\d+)$", parts[0])) and len(parts) >= 2:
+            said[int(m.group(1))] = (parts[1], parts[2] if len(parts) > 2 else "")
+    verdicts = dict(verdicts)
+    for k, text in live:
+        word, weak = said.get(k["n"], ("KILL: no verdict from the critic", ""))
+        old = verdicts[k["n"]].get("reason", "")
+        if word.upper().startswith("KEEP"):
+            verdicts[k["n"]] = {**verdicts[k["n"]], "reason": f"{old} | critic: keep, {weak}"}
+        elif word.upper().startswith("EDIT") and ":" in word and bad_reply(new := word.split(":", 1)[1].strip().strip('"'), cands[k["n"] - 1]) is None:
+            verdicts[k["n"]] = {"verdict": f"REWRITE: {new}", "reason": f"{old} | critic edit of '{text}': {weak}"}
+        elif word.upper().startswith("EDIT"):
+            verdicts[k["n"]] = {**verdicts[k["n"]], "reason": f"{old} | critic edit broke the format, kept: {word[:80]}"}
+        else:
+            verdicts[k["n"]] = {"verdict": f"SKIP: critic {word}", "reason": weak}
+    log("critic: " + ", ".join(f"#{k['n']} {said.get(k['n'], ('none',))[0].split(':')[0]}" for k, _ in live))
+    return verdicts
+
+
+def bad_reply(text, cand):
+    """Format rules a critic edit must keep. → reason or None"""
+    if not text or len(text) > 200:
+        return "empty or too long"
+    if re.search(r"[—–;#@]|https?:", text):
+        return "dash, semicolon, hashtag, @ or link"
+    known = (cand.get("text") or "") + " " + (cand.get("quoted") or "")
+    if [n for n in re.findall(r"\d+", text) if n not in known]:
+        return "a number that is not in the post"
+    return None
+
+
 REDO_ROUNDS = 2
 
 
@@ -365,6 +420,7 @@ def redo_rejected(cands, picks, verdicts, run_dir, rounds=REDO_ROUNDS):
         if not new:
             break
         v2, _ = agent2(cands, new, run_dir, f"_redo{rnd}")
+        v2 = critic(cands, new, v2, run_dir, f"_redo{rnd}")
         verdicts = {**{k["n"]: verdicts[k["n"]] for k in ok}, **v2}
         picks = ok + new
         redone += len(new)
@@ -488,6 +544,7 @@ async def run(topics, n_range, pause=(30, 90), dry=True, cap=DAILY_CAP):
             log(f"agent1 picked {len(picks)}")
             verdicts, repeat = agent2(cands, picks, run_dir) if picks else ({}, None)
             stats["repeat"] = repeat
+            verdicts = critic(cands, picks, verdicts, run_dir)
             picks, verdicts, stats["redone"] = redo_rejected(cands, picks, verdicts, run_dir)
             for k in picks:
                 p, v = cands[k["n"] - 1], verdicts.get(k["n"], {"verdict": "SKIP: no verdict", "reason": ""})
@@ -580,7 +637,10 @@ def main(argv=None):
     lo, hi = (int(x) for x in a.replies.split("-"))
     plo, phi = (int(x) for x in a.pause.split("-"))
     topics = [t for t in a.topics.split(",") if t in TOPICS or t == "trends"]
+    from .content import lock
+    held = lock()  # posts and replies share the scout profile and the extension
     out = asyncio.run(run(topics, (lo, hi), (plo, phi), dry=not a.send, cap=a.cap))
+    held.close()
     if a.send:
         sync_data(f"auto: run {out.get('run', '')}")
     print(json.dumps(out["stats"], ensure_ascii=False))

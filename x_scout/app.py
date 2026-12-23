@@ -141,6 +141,25 @@ def type_reply(body: dict = Body(...)):
     return {"ok": True, "url": item["url"]}
 
 
+OWN_URLS = {"schedule": "https://x.com/compose/post/schedule", "list": "https://x.com/compose/post/schedule",
+            "article": "https://x.com/compose/articles"}
+
+
+@app.post("/api/own")
+def own_job(body: dict = Body(...)):
+    """Queue an own-post job for the extension (content.py). Fields: id, job, draft, when {day, time, chip}, title, html, cover,
+    media [{name, b64}]."""
+    if body.get("job") not in OWN_URLS or not str(body.get("id") or "").startswith("own-"):
+        raise HTTPException(400, "id own-… and a known job are required")
+    if body["job"] == "schedule" and not ((body.get("draft") or "").strip() and body.get("when")):
+        raise HTTPException(400, "a scheduled post needs draft and when")
+    item = {k: body.get(k) for k in ("id", "job", "draft", "when", "title", "html", "cover", "media")}
+    item.update(url=OWN_URLS[body["job"]], open=True, auto=True,
+                own_handle=(pipeline.load_settings().get("own_handle") or "").lstrip("@"))
+    typer.queue(item)
+    return {"ok": True}
+
+
 EXT_MANIFESTS = {"typer": ROOT / "extension" / "manifest.json",
                  "radar": ROOT.parent / "x-viral-radar" / "manifest.json"}
 EXT_SEEN = {}  # name → {"version", "at"}: what actually runs in Chrome, reported by the extensions
@@ -186,12 +205,14 @@ def type_next(post_id: str):
     it = typer.take(post_id)
     if not it:
         raise HTTPException(404, "nothing queued for this post")
-    return {"id": it["id"], "draft": it["draft"], "own_handle": it["own_handle"], "auto": bool(it.get("auto"))}
+    return {"id": it["id"], "draft": it["draft"], "own_handle": it["own_handle"], "auto": bool(it.get("auto")),
+            **{k: it[k] for k in ("job", "when", "title", "html", "cover", "media") if it.get(k)}}
 
 
 @app.post("/api/type/status")
 def type_status(body: dict = Body(...)):
-    typer.report(str(body.get("id") or ""), body.get("status"), body.get("typed"), body.get("error"), bool(body.get("alarm")))
+    typer.report(str(body.get("id") or ""), body.get("status"), body.get("typed"), body.get("error"), bool(body.get("alarm")),
+                 body.get("result"))
     return {"ok": True}
 
 

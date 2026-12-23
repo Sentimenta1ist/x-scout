@@ -4,8 +4,14 @@
 const API = "http://localhost:8765";
 const armed = new Map(); // tab id → time a draft was handed to it; input is allowed only there, for 5 minutes
 
+// Own-post jobs keep one debugger session for the whole job ("hold"): attaching shows Chrome's debugging bar, the page gets
+// ~50 px shorter, and X's centered dialogs move away from the point measured a moment before (2026-12-23).
+const held = new Set();
+chrome.debugger.onDetach.addListener((src) => held.delete(src.tabId));
+
 async function cdp(tabId, fn) {
   const target = { tabId };
+  if (held.has(tabId)) return fn((method, params) => chrome.debugger.sendCommand(target, method, params));
   await chrome.debugger.attach(target, "1.3");
   try {
     return await fn((method, params) => chrome.debugger.sendCommand(target, method, params));
@@ -20,6 +26,13 @@ async function input(msg, tabId) {
   if (msg.input === "close") {
     armed.delete(tabId);
     await chrome.tabs.remove(tabId);
+    return {};
+  }
+  if (msg.input === "hold") {
+    if (!held.has(tabId)) {
+      await chrome.debugger.attach({ tabId }, "1.3");
+      held.add(tabId);
+    }
     return {};
   }
   return cdp(tabId, async (send) => {
