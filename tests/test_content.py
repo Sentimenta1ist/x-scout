@@ -54,3 +54,21 @@ def test_dates_and_code_are_not_false_alarms():
     assert content.unknown_numbers("On October 27 and December 21", "27.10 добавлено, хук 21.12") == []
     art = "Text.\n\n```\ngrep '@x' # comment https://a\n```\n"
     assert content.lint(art, 9000) is None and content.lint("see @x", 9000)
+
+
+def test_lock_waits_for_the_other_chrome_job(tmp_path, monkeypatch):
+    import fcntl
+
+    import pytest
+    monkeypatch.setattr(content.auto, "AUTO", tmp_path)
+    monkeypatch.setattr(content.time, "sleep", lambda s: None)
+    other = tmp_path / "other"
+    f = open(other, "w")
+    fcntl.flock(f, fcntl.LOCK_EX)
+    with pytest.raises(SystemExit):
+        content.lock(1, [str(other)])
+    f.close()
+    held = content.lock(1, [str(other), str(tmp_path / "no-such-dir" / "lock")])
+    assert len(held) == 2
+    held.close()
+    content.lock(1, [str(other)]).close()

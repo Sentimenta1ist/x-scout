@@ -595,18 +595,34 @@ def run(send, limit=4, article=True, posts=True, refresh=True):
     return 1 if errors else 0
 
 
-def lock(wait_min=90):
-    """One job at a time: replies and posts share the scout profile and the extension. After a sleep launchd may start both."""
-    f = open(auto.AUTO / ".lock", "w")
-    for i in range(wait_min * 6):
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return f
-        except BlockingIOError:
-            if i == 0:
-                log("another x-scout job is running, waiting")
-            time.sleep(10)
-    raise SystemExit("another job held the lock for too long")
+class Lock(list):
+    def close(self):
+        for f in self:
+            f.close()
+
+
+def lock(wait_min=90, others=None):
+    """One job at a time: replies and posts share the scout profile and the extension. After a sleep launchd may start both.
+    "chrome_locks" in content.json: lock files of other jobs that drive the same Chrome; the tab being typed into must stay active."""
+    held = Lock()
+    others = _conf.get("chrome_locks", []) if others is None else others
+    for path in [auto.AUTO / ".lock", *map(Path, others)]:
+        if not path.parent.exists():
+            continue
+        f = open(path, "a")
+        for i in range(wait_min * 6):
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if i == 0:
+                    log(f"another job is using Chrome, waiting: {path}")
+                time.sleep(10)
+        else:
+            held.close()
+            raise SystemExit(f"another job held the lock for too long: {path}")
+        held.append(f)
+    return held
 
 
 def main(argv=None):
