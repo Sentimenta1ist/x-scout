@@ -1,6 +1,6 @@
 """Own posts and the daily article. Once a day (launchd, 20:00): refresh our numbers → writer drafts posts and one article from
 the owner's notes → independent critic → blind before/after check of its edits → fact check against the notes → posts go into
-X's own scheduler for the free slots (00:00, 12:00, 16:00, 22:00), the article becomes a draft in X (the owner presses Publish).
+X's own scheduler for the free slots (00:00, 12:00, 16:00, 22:00), the article is published (the owner's choice 2026-12-24; before that it stayed a draft).
 
     uv run python -m x_scout.content            # dry run: everything except X
     uv run python -m x_scout.content --send     # what launchd runs
@@ -48,7 +48,7 @@ create table if not exists own_queue (
   id integer primary key, kind text, status text, created_at text, slot text, title text, text text, data text, note text, url text
 );
 """
-# status: stock (passed, seeded, or X failed to take it: waits for a slot) | scheduled | draft (article in X) | killed | error (article)
+# status: stock (passed, seeded, or X failed to take it: waits for a slot) | scheduled | draft (article in X) | published | killed | error
 
 
 # ---------- small helpers ----------
@@ -146,7 +146,7 @@ def published():
         own = [r["text"] for r in c.execute("select text from own_posts where kind='post' order by created_at desc limit 60")]
     f = BRAIN / "posting/2-areas/публикации.md"
     old = [ln[:260] for ln in (f.read_text().splitlines() if f.exists() else []) if ln.startswith("| 20")][:40]
-    q = [f"[{r['kind']}, {r['status']}] {r['title'] or ''} {r['text'][:260]}" for r in rows("status in ('scheduled','draft')")]
+    q = [f"[{r['kind']}, {r['status']}] {r['title'] or ''} {r['text'][:260]}" for r in rows("status in ('scheduled','draft','published')")]
     return "ALREADY PUBLISHED OR QUEUED\n" + "\n".join("- " + re.sub(r"\s+", " ", t)[:260] for t in q + own + old)
 
 
@@ -223,7 +223,7 @@ def item_block(it, facts=True):
 def write_posts(n, src, ctx, run_dir, tag, notes=""):
     d = ask("writer_posts", f"{ctx}\n\nWrite {n} posts.\n{critic_notes()}\n{notes}\n\nSOURCES\n{src}", run_dir, tag)
     return [{"key": f"{tag}-{i}", "id": None, "title": p.get("topic", ""), "text": p["text"].strip(),
-             "data": {"facts": p.get("facts") or [], "image": p.get("image"), "history": [["writer", p["text"].strip()]]}}
+             "data": {"facts": p.get("facts") or [], "image": p.get("image"), "wallpaper": p.get("wallpaper"), "history": [["writer", p["text"].strip()]]}}
             for i, p in enumerate(d.get("posts") or []) if p.get("text")]
 
 
@@ -394,7 +394,7 @@ def make_article(today, run_dir):
         else:
             d = ask("writer_article", f"{ctx}\n\n{notes}\n\nSOURCES\n{src}", run_dir, tag)
             it = {"key": "article", "id": None, "title": d["title"], "text": d["body"],
-                  "data": {k: d.get(k) for k in ("facts", "cover", "images", "post", "topic")}}
+                  "data": {k: d.get(k) for k in ("facts", "wallpaper", "cover", "images", "post", "topic")}}
         d = ask("critic_article", f"{ctx}\n\nFACTS\n{it['data'].get('extra') or json.dumps(it['data'].get('facts'), ensure_ascii=False)}\n\nARTICLE\nTitle: {it['title']}\n\n{it['text']}",
                 run_dir, tag + "_critic")
         it["data"]["critic"] = {k: d.get(k) for k in ("scores", "stopped_at", "weakest", "verdict", "why")}
@@ -463,9 +463,11 @@ def schedule(items, slots, run_dir):
     """Put posts into X's scheduler, then read X's own list: only what is there counts as scheduled."""
     done = []
     for it, slot in zip(items, slots):
-        pic = None
-        img = it["data"].get("image")
-        if isinstance(img, dict):
+        img, wp = it["data"].get("image"), it["data"].get("wallpaper") or it["title"].split(":")[0]
+        pic = visual.wallhaven(wp, run_dir / f"{it['key']}-wall", ratio=(16, 9), size=(1600, 900))  # the owner's choice 2026-12-24
+        if pic:
+            pass
+        elif isinstance(img, dict):
             pic = visual.render(img, run_dir / f"{it['key']}.png")
         elif isinstance(img, str) and Path(img).exists():
             pic = Path(img)
@@ -504,8 +506,11 @@ def article_media(it, run_dir):
         else:
             body = body.replace(mark, "")
     body = re.sub(r"\[\[IMG\d+\]\]", "", body).replace("[[IMG_", "[[IMG")
-    c = it["data"].get("cover")
-    cover = Path(c) if isinstance(c, str) else visual.render({"type": "cover", **(c or {})}, run_dir / "article-cover.png")
+    c, wp = it["data"].get("cover"), it["data"].get("wallpaper") or it["data"].get("topic", "").split(":")[0]
+    cover = Path(c) if isinstance(c, str) else visual.wallhaven(wp, run_dir / "article-cover")  # the owner's choice 2026-12-24
+    if not cover:
+        log(f"no wallhaven cover for {wp!r}, drawn cover")
+        cover = visual.render({"type": "cover", **(c or {})}, run_dir / "article-cover.png")
     return cover if cover and cover.exists() else None, pics, body
 
 
@@ -576,17 +581,18 @@ def run(send, limit=4, article=True, posts=True, refresh=True):
         cover, pics, body = article_media(art, run_dir)
         if send:
             st = x_job("article", title=art["title"], html=to_html(body), cover=media(cover) if cover else None,
-                       media=[media(p) for p in pics])
+                       media=[media(p) for p in pics], publish=True, timeout=420)
             art["url"] = (st.get("result") or "").split(" | ")[0] or None
             art["error"] = st.get("error")
             log(f"article {st['status']}: {art['title']} {st.get('result') or ''} {st.get('error') or ''}")
-            put("article", "draft" if st["status"] == "sent" else "error", art["title"], art["text"], art["data"], art["error"] or "",
+            put("article", ("published" if "published" in (st.get("result") or "") else "draft") if st["status"] == "sent" else "error", art["title"], art["text"], art["data"], art["error"] or "",
                 url=art["url"], id=art["id"])
         else:
             put("article", "stock", art["title"], art["text"], art["data"], id=art["id"])
     report(run_dir, now, chosen, spare, dead, art, why, send)
     ok = sum(1 for it in chosen if it.get("ok"))
-    text = f"Запланировано {ok} из {len(slots)}. Статья: {'черновик в X' if art and art.get('url') and not art.get('error') else 'нет'}."
+    art_st = "нет" if not art or art.get("error") or not art.get("url") else "опубликована" if "/status/" in art["url"] or "/article/" in art["url"] else "черновик в X"
+    text = f"Запланировано {ok} из {len(slots)}. Статья: {art_st}."
     log(text + (" Ошибки: " + "; ".join(errors) if errors else ""))
     log(f"report: {run_dir / 'report.md'}")
     if send:

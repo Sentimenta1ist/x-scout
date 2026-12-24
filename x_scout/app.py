@@ -148,12 +148,12 @@ OWN_URLS = {"schedule": "https://x.com/compose/post/schedule", "list": "https://
 @app.post("/api/own")
 def own_job(body: dict = Body(...)):
     """Queue an own-post job for the extension (content.py). Fields: id, job, draft, when {day, time, chip}, title, html, cover,
-    media [{name, b64}]."""
+    media [{name, b64}], publish (article: press Publish)."""
     if body.get("job") not in OWN_URLS or not str(body.get("id") or "").startswith("own-"):
         raise HTTPException(400, "id own-… and a known job are required")
     if body["job"] == "schedule" and not ((body.get("draft") or "").strip() and body.get("when")):
         raise HTTPException(400, "a scheduled post needs draft and when")
-    item = {k: body.get(k) for k in ("id", "job", "draft", "when", "title", "html", "cover", "media")}
+    item = {k: body.get(k) for k in ("id", "job", "draft", "when", "title", "html", "cover", "media", "publish")}
     item.update(url=OWN_URLS[body["job"]], open=True, auto=True,
                 own_handle=(pipeline.load_settings().get("own_handle") or "").lstrip("@"))
     typer.queue(item)

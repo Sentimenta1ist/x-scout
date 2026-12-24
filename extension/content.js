@@ -297,7 +297,24 @@
     const left = /\[\[IMG\d\]\]/.test(body().innerText);
     const saved = await until(() => /Draft .*Saved/.test(norm(document.querySelector("main").innerText)), 20000, 700);
     if (left || !saved) return finish("error", { error: left ? "a picture marker is still in the text" : "X did not say Saved", result: location.href });
-    return finish("sent", { result: `${location.href} | ${body().querySelectorAll("img").length} pictures` });
+    const draftUrl = location.href, nPics = body().querySelectorAll("img").length;
+    if (!job.publish) return finish("sent", { result: `${draftUrl} | ${nPics} pictures` });
+    if (job.cover && !(await until(() => document.querySelector('img[alt="Article cover image"], [aria-label="Article cover image"]'), 20000)))
+      return finish("error", { error: "the cover did not attach, not published", result: draftUrl });
+    // the header button; X may ask once more in a dialog. The draft stays saved whatever happens below.
+    const head = () => btns(document.querySelector("main")).find((b) => norm(b.innerText) === "Publish" && !b.closest('[role="dialog"]') && !off(b));
+    await press(await until(head, 10000), "Publish");
+    const confirm = () => { const d = [...document.querySelectorAll('[role="dialog"]')].find((x) => /publish/i.test(x.innerText)); return d && byText(/^Publish$/, d).find((b) => !off(b)); };
+    const gone = () => !location.href.includes("/compose/articles/edit") || /published|Your Article was posted/i.test(alertText());
+    const next = await until(() => gone() || confirm(), 10000);
+    if (next && next !== true) await press(next, "Publish in the dialog");
+    if (!(await until(gone, 30000))) {
+      const said = alertText();
+      return finish("error", { error: `not published: ${said || "still in the editor"}`, result: draftUrl, alarm: /automated|restricted|suspended|limit/i.test(said) });
+    }
+    await sleep(2000);
+    const link = [...document.querySelectorAll('a[href*="/status/"], a[href*="/article/"]')].map((a) => a.href).find((h) => h.includes(`/${(job.own_handle || "").toLowerCase()}/`) || h.includes("/article/"));
+    return finish("sent", { result: `${link || location.href} | published | ${nPics} pictures | draft ${draftUrl}` });
   }
 
   let autoJob = false;

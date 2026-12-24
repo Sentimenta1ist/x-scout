@@ -91,3 +91,41 @@ def render(spec, out):
                         f"--window-size={w},{h}", f"--screenshot={out}", src.as_uri()],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
     return Path(out) if Path(out).exists() else None
+
+
+WALLHAVEN = "https://wallhaven.cc/api/v1/search"
+
+
+def wallhaven(query, out, pick=5, ratio=(5, 2), size=(2000, 800)):
+    """A wallpaper from wallhaven.cc for an article cover (5:2, 2000x800) or a post (16:9, 1600x900): SFW only, landscape,
+    centre-cropped to the ratio and scaled.
+    → Path or None (no hit, network down): the caller falls back to the drawn cover."""
+    import random
+    import urllib.parse
+    import urllib.request
+
+    q = " ".join(str(query or "").split()[:4])
+    if not q:
+        return None
+    url = WALLHAVEN + "?" + urllib.parse.urlencode({"q": q, "categories": "100", "purity": "100", "atleast": "1920x1080",
+                                                     "ratios": "16x9,16x10,21x9,32x9", "sorting": "relevance"})
+    get = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "x-scout/1.0"}), timeout=30).read()
+    try:
+        hits = json.loads(get(url)).get("data") or []
+        if not hits:
+            return None
+        h = random.choice(hits[:pick])
+        raw = Path(out).with_suffix(Path(h["path"]).suffix)
+        raw.write_bytes(get(h["path"]))
+        w, hgt = map(int, h["resolution"].split("x"))
+        rw, rh = ratio
+        cw, ch = (w, w * rh // rw) if w * rh // rw <= hgt else (hgt * rw // rh, hgt)
+        dst = Path(out).with_suffix(".jpg")
+        for cmd in (["sips", "-s", "format", "jpeg", str(raw), "--out", str(dst)],
+                    ["sips", "--cropToHeightWidth", str(ch), str(cw), str(dst)],
+                    ["sips", "-z", str(size[1]), str(size[0]), str(dst)]):
+            subprocess.run(cmd, check=True, capture_output=True)
+        (dst.parent / (dst.stem + ".source.txt")).write_text(f"{q}\n{h.get('url')}\n{h['path']}\n")
+        return dst
+    except Exception:  # noqa: BLE001  a missing photo is not worth losing the article
+        return None
