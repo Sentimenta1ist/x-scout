@@ -107,11 +107,16 @@ def wallhaven(query, out, pick=5, ratio=(5, 2), size=(2000, 800)):
     q = " ".join(str(query or "").split()[:4])
     if not q:
         return None
-    url = WALLHAVEN + "?" + urllib.parse.urlencode({"q": q, "categories": "100", "purity": "100", "atleast": "1920x1080",
-                                                     "ratios": "16x9,16x10,21x9,32x9", "sorting": "relevance"})
+    url = lambda w: WALLHAVEN + "?" + urllib.parse.urlencode({"q": w, "categories": "100", "purity": "100", "atleast": "1920x1080",
+                                                               "ratios": "16x9,16x10,21x9,32x9", "sorting": "relevance"})
     get = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "x-scout/1.0"}), timeout=30).read()
     try:
-        hits = json.loads(get(url)).get("data") or []
+        hits = []
+        for w in dict.fromkeys([q, *(x for x in q.split() if len(x) > 2)]):  # "chess pieces" finds nothing, "chess" finds 108
+            hits = json.loads(get(url(w))).get("data") or []
+            if hits:
+                q = w
+                break
         if not hits:
             return None
         h = random.choice(hits[:pick])

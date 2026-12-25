@@ -206,7 +206,7 @@ def type_next(post_id: str):
     if not it:
         raise HTTPException(404, "nothing queued for this post")
     return {"id": it["id"], "draft": it["draft"], "own_handle": it["own_handle"], "auto": bool(it.get("auto")),
-            **{k: it[k] for k in ("job", "when", "title", "html", "cover", "media") if it.get(k)}}
+            **{k: it[k] for k in ("job", "when", "title", "html", "cover", "media", "publish") if it.get(k)}}
 
 
 @app.post("/api/type/status")

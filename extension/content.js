@@ -305,15 +305,17 @@
     const head = () => btns(document.querySelector("main")).find((b) => norm(b.innerText) === "Publish" && !b.closest('[role="dialog"]') && !off(b));
     await press(await until(head, 10000), "Publish");
     const confirm = () => { const d = [...document.querySelectorAll('[role="dialog"]')].find((x) => /publish/i.test(x.innerText)); return d && byText(/^Publish$/, d).find((b) => !off(b)); };
-    const gone = () => !location.href.includes("/compose/articles/edit") || /published|Your Article was posted/i.test(alertText());
-    const next = await until(() => gone() || confirm(), 10000);
+    // X keeps the editor's URL; the header turns into "Published · Saved" with a View link to the post (checked 2026-12-25)
+    const view = () => [...document.querySelectorAll('main a[href*="/status/"]')].find((a) => norm(a.innerText) === "View");
+    const gone = () => view() || !location.href.includes("/compose/articles/edit") || /published|Your Article was posted/i.test(alertText());
+    const next = await until(() => (gone() ? true : confirm()), 10000);
     if (next && next !== true) await press(next, "Publish in the dialog");
     if (!(await until(gone, 30000))) {
       const said = alertText();
       return finish("error", { error: `not published: ${said || "still in the editor"}`, result: draftUrl, alarm: /automated|restricted|suspended|limit/i.test(said) });
     }
     await sleep(2000);
-    const link = [...document.querySelectorAll('a[href*="/status/"], a[href*="/article/"]')].map((a) => a.href).find((h) => h.includes(`/${(job.own_handle || "").toLowerCase()}/`) || h.includes("/article/"));
+    const link = view()?.href || [...document.querySelectorAll('a[href*="/status/"], a[href*="/article/"]')].map((a) => a.href).find((h) => h.includes(`/${(job.own_handle || "").toLowerCase()}/`) || h.includes("/article/"));
     return finish("sent", { result: `${link || location.href} | published | ${nPics} pictures | draft ${draftUrl}` });
   }
 

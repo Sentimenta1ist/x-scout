@@ -72,3 +72,34 @@ def test_lock_waits_for_the_other_chrome_job(tmp_path, monkeypatch):
     assert len(held) == 2
     held.close()
     content.lock(1, [str(other)]).close()
+
+
+def test_publish_reaches_the_extension():
+    """2026-12-24: type_next dropped the flag and the article stayed a draft."""
+    from x_scout import app
+    app.own_job({"id": "own-article-test", "job": "article", "title": "t", "html": "h", "publish": True})
+    assert app.type_next("own-article-test")["publish"] is True
+    app.typer.pending.pop("own-article-test")
+    app.typer.to_open.clear()
+
+
+def test_flat_hooks_do_not_go_out(monkeypatch, tmp_path):
+    ans = {"items": [{"id": "a/v0", "stop": 2}, {"id": "a/v1", "stop": 5}, {"id": "b/v0", "stop": 3}], "best": {"a": "a/v1"}}
+    monkeypatch.setattr(content, "ask", lambda *a: ans)
+    items = [{"key": "a", "text": "x", "versions": ["x", "y"], "data": {}}, {"key": "b", "text": "z", "data": {}}, {"key": "c", "text": "q", "data": {}}]
+    kept, dropped = content.judge_hooks(items, tmp_path, "t")
+    assert [(i["key"], i["text"]) for i in kept] == [("a", "y")] and [i["key"] for i in dropped] == ["b", "c"]  # no answer = flat
+
+
+def test_claude_outage_is_waited_out(monkeypatch):
+    calls = []
+
+    def claude(*a, **k):
+        calls.append(1)
+        if len(calls) < 3:
+            raise RuntimeError("payment past due")
+        return "ok"
+    monkeypatch.setattr(content.auto, "claude", claude)
+    monkeypatch.setattr(content.time, "sleep", lambda s: None)
+    monkeypatch.setattr(content, "DEADLINE", [content.time.time() + 9e3])
+    assert content.call("p", "s") == "ok" and len(calls) == 3

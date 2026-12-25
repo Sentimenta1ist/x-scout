@@ -21,7 +21,6 @@ import subprocess
 import sys
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -32,7 +31,7 @@ RUNS = auto.AUTO / "content"
 PAUSED_POSTS = auto.AUTO / "PAUSED_POSTS"
 SLOTS = (0, 12, 16, 22)  # local hours, the owner's choice 2026-12-23
 MIN_LEAD = timedelta(minutes=20)
-SPARE = 3  # drafts above the number of slots, so the critic has something to kill
+SPARE = 4  # drafts above the number of slots, so the critic has something to kill
 log = auto.log
 
 # data/content.json (private repo): which notes may be read (always, logs, cards) and "private", a regex of words that never reach
@@ -87,12 +86,27 @@ def parse_json(out):
     return json.loads(out[a:b + 1], strict=False)
 
 
+DEADLINE = [0.0]  # set by run(): how long a call may wait for Claude to come back
+
+
+def call(prompt, system, pause=600):
+    """auto.claude, but an outage is waited out: on 2026-12-23 one refused call cost a whole day of posts and the article."""
+    while True:
+        try:
+            return auto.claude(prompt, system, config.CLAUDE_CWD, tools="")
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            if time.time() + pause > DEADLINE[0]:
+                raise
+            log(f"claude is not available, next try in {pause // 60} min: {str(e)[:160]}")
+            time.sleep(pause)
+
+
 def ask(name, prompt, run_dir, tag):
     """One agent call without tools, answer kept in the run folder. A broken JSON gets one more try."""
     (run_dir / f"{tag}_prompt.txt").write_text(prompt)
     system = (auto.PROMPTS / f"{name}.md").read_text()
     for attempt in (1, 2):
-        out = auto.claude(prompt, system, config.CLAUDE_CWD, tools="")
+        out = call(prompt, system)
         (run_dir / f"{tag}_out.txt").write_text(out)
         try:
             return parse_json(out)
@@ -221,10 +235,47 @@ def item_block(it, facts=True):
 
 
 def write_posts(n, src, ctx, run_dir, tag, notes=""):
-    d = ask("writer_posts", f"{ctx}\n\nWrite {n} posts.\n{critic_notes()}\n{notes}\n\nSOURCES\n{src}", run_dir, tag)
-    return [{"key": f"{tag}-{i}", "id": None, "title": p.get("topic", ""), "text": p["text"].strip(),
-             "data": {"facts": p.get("facts") or [], "image": p.get("image"), "wallpaper": p.get("wallpaper"), "history": [["writer", p["text"].strip()]]}}
-            for i, p in enumerate(d.get("posts") or []) if p.get("text")]
+    hooks = (auto.PROMPTS / "hooks.md").read_text()
+    d = ask("writer_posts", f"{ctx}\n\n{hooks}\n\nWrite {n} posts.\n{critic_notes()}\n{notes}\n\nSOURCES\n{src}", run_dir, tag)
+    out = []
+    for i, p in enumerate(d.get("posts") or []):
+        vs = [t for v in p.get("versions") or [] if (t := (v.get("text") or "").strip()) and not lint(t)]
+        if vs:
+            out.append({"key": f"{tag}-{i}", "id": None, "title": p.get("topic", ""), "text": vs[0], "versions": vs,
+                        "data": {k: p.get(k) for k in ("image", "wallpaper")} | {"facts": p.get("facts") or []}})
+    return out
+
+
+MIN_HOOK = 4  # of 5: "I stop". 3 is "nice, but my thumb keeps moving"
+
+
+def judge_hooks(items, run_dir, tag):
+    """A reader who sees only texts, no facts and no author, picks the version that stops the scroll. → (kept, dropped)"""
+    if not items:
+        return [], []
+    cards = [(it, f"{it['key']}/v{j}", t) for it in items for j, t in enumerate(it.get("versions") or [it["text"]])]
+    groups = [[c for c in cards if c[0] is it] for it in items]
+    for g in groups:
+        random.shuffle(g)
+    random.shuffle(groups)
+    d = ask("hook_judge", "\n\n".join(f"POST {g[0][0]['key']}\n" + "\n\n".join(f"ID: {k}\n{t}" for _, k, t in g) for g in groups), run_dir, tag)
+    said = {str(x.get("id")): x for x in d.get("items") or []}
+    best = d.get("best") or {}
+    kept, dropped = [], []
+    for it in items:
+        mine = [(int((said.get(k) or {}).get("stop") or 0), best.get(it["key"]) == k, k, t) for o, k, t in cards if o is it]
+        score, _, k, text = max(mine, key=lambda m: m[:2])
+        if it.pop("versions", None):
+            it["text"] = text
+            it["data"]["history"] = [["writer", text]]
+        it["data"]["hook"] = {"stop": score, "why": (said.get(k) or {}).get("why")}
+        if score >= MIN_HOOK:
+            kept.append(it)
+        else:
+            it["dead"] = f"hook {score} of 5: {it['data']['hook']['why']}"
+            dropped.append(it)
+    log(f"{tag}: {len(kept)} of {len(items)} first lines stop the scroll")
+    return kept, dropped
 
 
 def critic_posts(items, ctx, run_dir, tag):
@@ -263,7 +314,7 @@ def keep_better(edits, run_dir, tag):
     for it, new in edits:
         pairs += [(f"{it['key']}/a", it["text"], new), (f"{it['key']}/b", new, it["text"])]
     random.shuffle(pairs)
-    out = auto.claude("\n\n".join(f"ID: {k}\n[1]\n{a}\n[2]\n{b}" for k, a, b in pairs), COMPARE, config.CLAUDE_CWD, tools="")
+    out = call("\n\n".join(f"ID: {k}\n[1]\n{a}\n[2]\n{b}" for k, a, b in pairs), COMPARE)
     (run_dir / f"{tag}_compare.txt").write_text(out)
     try:
         got = {p["id"]: str(p["better"]) for p in parse_json(out)["pairs"]}
@@ -275,11 +326,11 @@ def keep_better(edits, run_dir, tag):
     return [(it, new) for it, new in edits if it["key"] not in lost]
 
 
-def fact_check(items, today, src, run_dir, tag, limit=280):
+def fact_check(items, today, src, run_dir, tag, limit=280, more=""):
     """→ items that may go out. A model checks claims against the notes, then code checks numbers and format."""
     if not items:
         return []
-    src = (full_sources(items) or src) + "\n\n=== already published by the author himself (newer than the notes)\n" + published()
+    src = (full_sources(items) or src) + more + "\n\n=== already published by the author himself (newer than the notes)\n" + published()
     d = ask("factcheck", f"TODAY: {today:%A, %d %B %Y}\n\nSOURCES\n{src}\n\nTEXTS\n\n" + "\n\n".join(item_block(it) for it in items), run_dir, tag)
     said = {str(x.get("id")): x for x in d.get("items") or []}
     ok = []
@@ -315,19 +366,28 @@ def apply_edits(text, edits):
     return re.sub(r"\n{3,}", "\n\n", text), done
 
 
-def make_posts(need, today, run_dir, rounds=2):
+def make_posts(need, today, run_dir, rounds=3, theme=None):
     """→ (passed, best first; dead). Stock goes through the same critic and fact check as new drafts: it may be stale by now."""
-    ctx, src = context(today), sources(today)
+    ctx, src, more = context(today), sources(today), ""
+    if theme:  # the article of the day: its posts stay with the same project, and its checked text is a source too
+        more = f"\n\n=== article of the day (facts already checked)\n{theme['title']}\n\n{theme['text']}"
+        names = {f.get("file") or "" for f in theme["data"].get("facts") or [] if isinstance(f, dict)}
+        cards = [c for c in CARDS if any(c in n for n in names) or c.split("/")[0].lower() in theme["text"].lower() or Path(c).stem in theme["text"].lower()]
+        src = "\n\n".join(f"=== {c}\n{clean((BRAIN / c).read_text())[:16_000]}" for c in dict.fromkeys(cards[:6]) if (BRAIN / c).exists()) + "\n\n" + src
+        ctx += f"\n\nTHEME: the project of today's article, \"{theme['title']}\". It goes out tonight, the posts tomorrow: do not retell its main story."
+    else:
+        ctx += "\n\nTHEME: pick the one project with the strongest events in the sources and stay with it."
     passed, dead, notes = [], [], ""
     for rnd in range(1, rounds + 1):
         stock = [{**r, "key": f"stock-{r['id']}"} for r in rows("kind='post' and status='stock' order by id limit 9")] if rnd == 1 else []
         n = need - len(passed) + SPARE - len(stock)
-        new = write_posts(n, src, ctx, run_dir, f"posts{rnd}", notes) if n > 0 else []
+        new = write_posts(n, src + more, ctx, run_dir, f"posts{rnd}", notes) if n > 0 else []
+        new, flat = judge_hooks(new, run_dir, f"hooks{rnd}")
         live, note, killed = critic_posts(stock + new, ctx, run_dir, f"critic{rnd}")
         for it in killed:
             it["dead"] = "critic: " + str((it["data"].get("critic") or {}).get("why") or "no verdict")
         add_note(note)
-        good = fact_check(live, today, src, run_dir, f"facts{rnd}")
+        good = fact_check(live, today, src, run_dir, f"facts{rnd}", more=more)
         fixed = [it for it in good if it["data"].get("history", [["", ""]])[-1][0] == "facts"]
         if fixed:  # a fact fix can kill the joke: the critic looks once more, its new edits are not taken (they'd need a new fact check)
             texts = {it["key"]: it["text"] for it in fixed}
@@ -340,6 +400,8 @@ def make_posts(need, today, run_dir, rounds=2):
             killed += lost
             for it in lost:
                 it["dead"] = "critic after the fact fix: " + str((it["data"].get("critic") or {}).get("why") or "")
+        good, weak = judge_hooks(good, run_dir, f"hooks{rnd}_final")  # edits may have made the first line flat
+        killed += flat + weak
         dead += killed + [it for it in live if it not in good and it not in killed]
         passed += good
         if len(passed) >= need:
@@ -506,8 +568,8 @@ def article_media(it, run_dir):
         else:
             body = body.replace(mark, "")
     body = re.sub(r"\[\[IMG\d+\]\]", "", body).replace("[[IMG_", "[[IMG")
-    c, wp = it["data"].get("cover"), it["data"].get("wallpaper") or it["data"].get("topic", "").split(":")[0]
-    cover = Path(c) if isinstance(c, str) else visual.wallhaven(wp, run_dir / "article-cover")  # the owner's choice 2026-12-24
+    c, wp = it["data"].get("cover"), it["data"].get("wallpaper") or (it["data"].get("topic") or "").split(":")[0]
+    cover = visual.wallhaven(wp, run_dir / "article-cover") or (Path(c) if isinstance(c, str) else None)  # the owner's choice 2026-12-24
     if not cover:
         log(f"no wallhaven cover for {wp!r}, drawn cover")
         cover = visual.render({"type": "cover", **(c or {})}, run_dir / "article-cover.png")
@@ -551,21 +613,19 @@ def run(send, limit=4, article=True, posts=True, refresh=True):
             log(f"own stats failed, going on with the old ones: {e!r}"[:300])
     slots = free_slots(now, limit) if posts else []
     log("free slots: " + (", ".join(f"{s:%d.%m %H:%M}" for s in slots) or "none"))
-    with ThreadPoolExecutor(2) as ex:
-        fp = ex.submit(make_posts, len(slots), now.date(), run_dir) if slots else None
-        fa = ex.submit(make_article, now.date(), run_dir) if article else None
-        passed, dead, art, why, errors = [], [], None, "не просили", []
-        try:
-            passed, dead = fp.result() if fp else ([], [])
-        except Exception as e:  # noqa: BLE001
-            errors.append(f"посты: {e!r}"[:300])
-            log(traceback.format_exc())
-        try:
-            art, why = fa.result() if fa else (None, why)
-        except Exception as e:  # noqa: BLE001
-            why = f"ошибка: {e!r}"[:300]
-            errors.append(f"статья {why}")
-            log(traceback.format_exc())
+    DEADLINE[0] = time.time() + 2 * 3600  # done before the 23:00 replies
+    passed, dead, art, why, errors = [], [], None, "не просили", []
+    try:
+        art, why = make_article(now.date(), run_dir) if article else (None, why)
+    except Exception as e:  # noqa: BLE001
+        why = f"ошибка: {e!r}"[:300]
+        errors.append(f"статья {why}")
+        log(traceback.format_exc())
+    try:  # after the article: the posts take its project as the theme of the day
+        passed, dead = make_posts(len(slots), now.date(), run_dir, theme=art) if slots else ([], [])
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"посты: {e!r}"[:300])
+        log(traceback.format_exc())
     chosen, spare = passed[:len(slots)], passed[len(slots):]
     for it in dead:
         put("post", "killed", it["title"], it["text"], it["data"], it["dead"], id=it["id"])
@@ -583,7 +643,9 @@ def run(send, limit=4, article=True, posts=True, refresh=True):
             st = x_job("article", title=art["title"], html=to_html(body), cover=media(cover) if cover else None,
                        media=[media(p) for p in pics], publish=True, timeout=420)
             art["url"] = (st.get("result") or "").split(" | ")[0] or None
-            art["error"] = st.get("error")
+            art["error"] = st.get("error") or (None if "published" in (st.get("result") or "") else "X kept it as a draft")
+            if art["error"]:
+                errors.append(f"статья не опубликована: {art['error']}")
             log(f"article {st['status']}: {art['title']} {st.get('result') or ''} {st.get('error') or ''}")
             put("article", ("published" if "published" in (st.get("result") or "") else "draft") if st["status"] == "sent" else "error", art["title"], art["text"], art["data"], art["error"] or "",
                 url=art["url"], id=art["id"])
