@@ -4,7 +4,7 @@
   <key>Label</key><string>com.xscout.content</string>
   <key>ProgramArguments</key><array>
     <string>/usr/bin/caffeinate</string><string>-i</string><string>__UV__</string><string>run</string><string>python</string><string>-m</string><string>x_scout.content</string>
-    <string>--send</string>
+    <string>--send</string><string>--no-refresh</string>
   </array>
   <key>WorkingDirectory</key><string>__REPO__</string>
   <key>EnvironmentVariables</key><dict>

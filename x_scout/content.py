@@ -29,7 +29,8 @@ from . import auto, config, db, own_stats, visual
 BRAIN = Path.home() / "dev" / "brain"
 RUNS = auto.AUTO / "content"
 PAUSED_POSTS = auto.AUTO / "PAUSED_POSTS"
-SLOTS = (0, 12, 16, 22)  # local hours, the owner's choice 2026-12-23
+SLOTS = (16, 22)  # local hours: 11:00 and 17:00 in New York. The owner 2026-12-26: fewer posts, better ones (was 0, 12, 16, 22)
+POST_LIMIT = 700  # Premium account: room for the how and the why, not only the event (was 280)
 MIN_LEAD = timedelta(minutes=20)
 SPARE = 4  # drafts above the number of slots, so the critic has something to kill
 log = auto.log
@@ -191,7 +192,7 @@ def unknown_numbers(text, src):
     return sorted(n for n in numbers(text) if n not in have and float(n) > 12)
 
 
-def lint(text, limit=280):
+def lint(text, limit=POST_LIMIT):
     """→ reason the text can't go out, or None."""
     if not text.strip():
         return "empty"
@@ -287,6 +288,9 @@ def critic_posts(items, ctx, run_dir, tag):
         s = said.get(it["key"])
         it["data"]["critic"] = s
         v = (s or {}).get("verdict", "KILL").upper()
+        sc = (s or {}).get("scores") or {}
+        if any(isinstance(sc.get(k), (int, float)) and sc[k] <= 2 for k in ("hook", "value", "send")):
+            v = "KILL"  # rule in code: nothing to take away or no reason to stop = a dead post, whatever the verdict said
         if v == "KILL":
             killed.append(it)
             continue
@@ -326,7 +330,7 @@ def keep_better(edits, run_dir, tag):
     return [(it, new) for it, new in edits if it["key"] not in lost]
 
 
-def fact_check(items, today, src, run_dir, tag, limit=280, more=""):
+def fact_check(items, today, src, run_dir, tag, limit=POST_LIMIT, more=""):
     """→ items that may go out. A model checks claims against the notes, then code checks numbers and format."""
     if not items:
         return []
@@ -366,7 +370,7 @@ def apply_edits(text, edits):
     return re.sub(r"\n{3,}", "\n\n", text), done
 
 
-def make_posts(need, today, run_dir, rounds=3, theme=None):
+def make_posts(need, today, run_dir, rounds=3, theme=None, avoid=None):
     """→ (passed, best first; dead). Stock goes through the same critic and fact check as new drafts: it may be stale by now."""
     ctx, src, more = context(today), sources(today), ""
     if theme:  # the article of the day: its posts stay with the same project, and its checked text is a source too
@@ -376,7 +380,9 @@ def make_posts(need, today, run_dir, rounds=3, theme=None):
         src = "\n\n".join(f"=== {c}\n{clean((BRAIN / c).read_text())[:16_000]}" for c in dict.fromkeys(cards[:6]) if (BRAIN / c).exists()) + "\n\n" + src
         ctx += f"\n\nTHEME: the project of today's article, \"{theme['title']}\". It goes out tonight, the posts tomorrow: do not retell its main story."
     else:
-        ctx += "\n\nTHEME: pick the one project with the strongest events in the sources and stay with it."
+        ctx += "\n\nTHEME: none. Take the strongest events from any project; the posts of one day are about different projects."
+    if avoid:
+        ctx += f"\n\nTONIGHT'S ARTICLE (do not retell its story in a post): {avoid['title']}\n{avoid['text'][:1500]}"
     passed, dead, notes = [], [], ""
     for rnd in range(1, rounds + 1):
         stock = [{**r, "key": f"stock-{r['id']}"} for r in rows("kind='post' and status='stock' order by id limit 9")] if rnd == 1 else []
@@ -484,7 +490,7 @@ def make_article(today, run_dir):
 
 # ---------- X ----------
 
-def free_slots(now, limit=4):
+def free_slots(now, limit=2):
     """Slots from now to tomorrow's last one that have no post yet."""
     taken = {r["slot"] for r in rows("kind='post' and status='scheduled'")}
     out = []
@@ -598,7 +604,7 @@ def notify(text):
     subprocess.run(["osascript", "-e", f'display notification {json.dumps(text, ensure_ascii=False)} with title "x-scout: посты"'], capture_output=True)
 
 
-def run(send, limit=4, article=True, posts=True, refresh=True):
+def run(send, limit=2, article=True, posts=True, refresh=True):
     global DRY
     DRY = not send
     init()
@@ -621,8 +627,8 @@ def run(send, limit=4, article=True, posts=True, refresh=True):
         why = f"ошибка: {e!r}"[:300]
         errors.append(f"статья {why}")
         log(traceback.format_exc())
-    try:  # after the article: the posts take its project as the theme of the day
-        passed, dead = make_posts(len(slots), now.date(), run_dir, theme=art) if slots else ([], [])
+    try:  # no theme of the day since 2026-12-26: one project gave leftovers (9 of 13 events died on the hook). The article only must not repeat.
+        passed, dead = make_posts(len(slots), now.date(), run_dir, avoid=art) if slots else ([], [])
     except Exception as e:  # noqa: BLE001
         errors.append(f"посты: {e!r}"[:300])
         log(traceback.format_exc())
@@ -696,7 +702,7 @@ def lock(wait_min=90, others=None):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--send", action="store_true")
-    ap.add_argument("--limit", type=int, default=4)
+    ap.add_argument("--limit", type=int, default=2)
     ap.add_argument("--no-article", action="store_true")
     ap.add_argument("--no-posts", action="store_true")
     ap.add_argument("--no-refresh", action="store_true")

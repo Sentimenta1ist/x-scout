@@ -14,16 +14,16 @@ def test_numbers_match_across_formats():
 def test_lint(monkeypatch):
     monkeypatch.setattr(content, "PRIVATE", re.compile("acme corp", re.I))
     assert content.lint("My game has 0 ratings.") is None
-    for bad in ("", "x" * 281, "see https://a.b", "hi @bob", "a — b", "привет", "at Acme Corp we", "took [уточнить] days"):
+    for bad in ("", "x" * 701, "see https://a.b", "hi @bob", "a — b", "привет", "at Acme Corp we", "took [уточнить] days"):
         assert content.lint(bad), bad
 
 
 def test_slots_and_labels(monkeypatch):
     monkeypatch.setattr(content, "rows", lambda *a: [{"slot": "2026-12-23T16:00:00"}])
     s = content.free_slots(datetime(2026, 12, 23, 11, 50))
-    assert [f"{x:%d %H}" for x in s] == ["23 22", "24 00", "24 12", "24 16"]
-    assert content.when(s[1]) == {"day": "Thursday, December 24, 2026", "time": "12:00 AM", "chip": "Thu, Dec 24, 2026 at 12:00 AM"}
-    assert content.when(s[2])["time"] == "12:00 PM" and content.when(s[0])["time"] == "10:00 PM"
+    assert [f"{x:%d %H}" for x in s] == ["23 22", "24 16"]
+    assert content.when(datetime(2026, 12, 24, 0)) == {"day": "Thursday, December 24, 2026", "time": "12:00 AM", "chip": "Thu, Dec 24, 2026 at 12:00 AM"}
+    assert content.when(datetime(2026, 12, 24, 12))["time"] == "12:00 PM" and content.when(s[0])["time"] == "10:00 PM"
 
 
 def test_html_and_edits():
@@ -103,3 +103,13 @@ def test_claude_outage_is_waited_out(monkeypatch):
     monkeypatch.setattr(content.time, "sleep", lambda s: None)
     monkeypatch.setattr(content, "DEADLINE", [content.time.time() + 9e3])
     assert content.call("p", "s") == "ok" and len(calls) == 3
+
+
+def test_critic_low_value_is_killed_in_code(monkeypatch, tmp_path):
+    items = [{"key": "a", "text": "A post.", "data": {}}, {"key": "b", "text": "B post.", "data": {}}]
+    good = {"hook": 4, "human": 4, "value": 4, "simple": 4, "send": 4, "follow": 4, "true": 5, "fresh": 5}
+    monkeypatch.setattr(content, "ask", lambda *a, **k: {"items": [
+        {"id": "a", "scores": {**good, "value": 2}, "verdict": "PASS"},
+        {"id": "b", "scores": good, "verdict": "PASS"}], "ranking": ["a", "b"]})
+    live, _, killed = content.critic_posts(items, "", tmp_path, "t")
+    assert [it["key"] for it in live] == ["b"] and [it["key"] for it in killed] == ["a"]

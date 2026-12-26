@@ -1,8 +1,9 @@
 """Our own replies and posts with fresh views, read from the scout account (read only), and LEARNED: a short block of numbers
-that goes to the writers and critics. Runs once a day from content.py, or by hand:
+that goes to the writers and critics. Runs once a day on its own timer (com.xscout.stats, 19:30), or by hand:
 
     uv run python -m x_scout.own_stats            # collect + rewrite data/prompts/learned.md
     uv run python -m x_scout.own_stats --no-fetch # only rewrite learned.md from the table
+    uv run python -m x_scout.own_stats --job      # what the timer runs
 """
 import argparse
 import asyncio
@@ -33,13 +34,42 @@ def strip_mentions(t):
     return re.sub(r"^(@\w+\s+)+", "", html.unescape(t or "")).strip()
 
 
-async def fetch(handle, days=4):
-    """Two searches, last few days: older rows keep their last numbers (views settle within a day or two)."""
+async def fetch_search(handle, days=4):
+    """Two searches, last few days. X's search lags hours behind for a small account: only a fallback for the profile read."""
     since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
     topics = {"own_replies": (f"from:{handle} filter:replies since:{since}", "live"),
               "own_posts": (f"from:{handle} -filter:replies since:{since}", "live")}
     got = await auto.search(list(topics), scrolls=(4, 5), pause=(15, 30), queries=topics)
-    return [p for p in got if p["author"]["handle"].lower() == handle.lower()]
+    return [{**p, "kind": "reply" if p["topic"].startswith("own_replies") else "post"}
+            for p in got if p["author"]["handle"].lower() == handle.lower()]
+
+
+async def fetch_profile(handle, days=4):
+    """The profile's posts and replies tabs: everything that is out, minutes after it went out (2026-12-26: the 22:00 and
+    00:00 posts and the article were on the profile, not in search)."""
+    from . import browser
+    sink = {"profile": None, "posts": [], "accounts": {}, "retweets": 0, "responses": []}
+    await browser.scrape_profile(handle, sink, max_posts=40, max_days=days, max_replies=80, log=lambda m: None)
+    edge = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    out = {}
+    for p in sink["posts"]:
+        if p.get("created_at") and p["created_at"] >= edge and not p.get("self_reply"):
+            out[p["id"]] = {**p, "kind": "reply" if p.get("type") == "reply" else "post"}
+    return list(out.values())
+
+
+async def fetch(handle, days=4):
+    """Profile first; search adds what the profile scroll did not reach. One failing still leaves the other."""
+    got, errs = {}, []
+    for name, f in (("search", fetch_search), ("profile", fetch_profile)):  # profile last: its numbers win
+        try:
+            for p in await f(handle, days):
+                got[p["id"]] = p
+        except Exception as e:  # noqa: BLE001
+            errs.append(f"{name}: {e!r}"[:200])
+    if errs and not got:
+        raise RuntimeError("; ".join(errs))
+    return list(got.values())
 
 
 def save(posts):
@@ -47,7 +77,7 @@ def save(posts):
         c.executemany(
             "insert or replace into own_posts (id, kind, created_at, text, url, views, likes, replies, reposts, seen_at) "
             "values (?,?,?,?,?,?,?,?,?,?)",
-            [(p["id"], "reply" if p["topic"].startswith("own_replies") else "post", p["created_at"], strip_mentions(p["text"]),
+            [(p["id"], p.get("kind") or ("reply" if p["topic"].startswith("own_replies") else "post"), p["created_at"], strip_mentions(p["text"]),
               p["url"], p["views"], p["likes"], p["replies"], p["reposts"], p.get("seen_at") or db.now_iso()) for p in posts])
 
 
@@ -122,14 +152,37 @@ async def refresh(handle, days=4):
     return len(posts), *write_learned()
 
 
+def job(handle, days):
+    """The daily timer (com.xscout.stats, 19:30, before the posts at 20:00): pause, send host and the shared Chrome lock apply."""
+    from . import content
+    stamp = lambda m: print(f"[{datetime.now():%H:%M:%S}] {m}", flush=True)
+    if auto.PAUSED.exists():
+        return stamp(f"paused, nothing done: {auto.PAUSED.read_text().strip()}")
+    if not auto.is_send_host():
+        return stamp("this mac is not the send host, nothing done")
+    held = content.lock()
+    try:
+        stamp(f"own stats: {asyncio.run(refresh(handle, days))}")
+        auto.sync_data("own stats")
+    except Exception as e:  # noqa: BLE001
+        stamp(f"own stats failed: {e!r}"[:400])
+        raise SystemExit(1)
+    finally:
+        held.close()
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-fetch", action="store_true")
+    ap.add_argument("--job", action="store_true", help="the daily timer: respects pause, send host and the Chrome lock")
     ap.add_argument("--days", type=int, default=4)
     a = ap.parse_args()
     init()
+    from . import pipeline
+    handle = (pipeline.load_settings().get("own_handle") or "sentimentGod").lstrip("@")
     if a.no_fetch:
         print(write_learned())
+    elif a.job:
+        job(handle, a.days)
     else:
-        from . import pipeline
-        print(asyncio.run(refresh((pipeline.load_settings().get("own_handle") or "sentimentGod").lstrip("@"), a.days)))
+        print(asyncio.run(refresh(handle, a.days)))
