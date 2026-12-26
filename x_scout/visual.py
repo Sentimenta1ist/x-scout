@@ -134,3 +134,39 @@ def wallhaven(query, out, pick=5, ratio=(5, 2), size=(2000, 800)):
         return dst
     except Exception:  # noqa: BLE001  a missing photo is not worth losing the article
         return None
+
+
+def wallhaven_best(queries, out, ratio=(5, 2), size=(2000, 800), pick=6):
+    """The article cover: the first query that has good photos wins. "Good" = the most favourited SFW landscape photos at
+    2560 px wide or more, so a cover is never a random low-effort hit (the owner 2026-12-26). → Path or None."""
+    import random
+    import urllib.parse
+    import urllib.request
+
+    get = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "x-scout/1.0"}), timeout=30).read()
+    for q in dict.fromkeys(" ".join(str(x).split()[:3]) for x in queries if str(x or "").strip()):
+        try:
+            u = WALLHAVEN + "?" + urllib.parse.urlencode({"q": q, "categories": "100", "purity": "100", "atleast": "2560x1080",
+                                                          "ratios": "16x9,16x10,21x9,32x9", "sorting": "favorites", "order": "desc"})
+            hits = [h for h in json.loads(get(u)).get("data") or [] if (h.get("favorites") or 0) >= 20]
+        except Exception:  # noqa: BLE001
+            continue
+        if not hits:
+            continue
+        h = random.choice(hits[:pick])
+        try:
+            raw = Path(out).with_suffix(Path(h["path"]).suffix)
+            raw.write_bytes(get(h["path"]))
+            w, hgt = map(int, h["resolution"].split("x"))
+            rw, rh = ratio
+            cw, ch = (w, w * rh // rw) if w * rh // rw <= hgt else (hgt * rw // rh, hgt)
+            dst = Path(out).with_suffix(".jpg")
+            for cmd in (["sips", "-s", "format", "jpeg", "-s", "formatOptions", "90", str(raw), "--out", str(dst)],
+                        ["sips", "--cropToHeightWidth", str(ch), str(cw), str(dst)],
+                        ["sips", "-z", str(size[1]), str(size[0]), str(dst)]):
+                subprocess.run(cmd, check=True, capture_output=True)
+            (dst.parent / (dst.stem + ".source.txt")).write_text(f"{q}\n{h.get('url')}\n{h['path']}\nfavorites {h.get('favorites')}\n")
+            return dst
+        except Exception:  # noqa: BLE001
+            continue
+    return None

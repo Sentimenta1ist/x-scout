@@ -109,7 +109,7 @@ def test_critic_low_value_is_killed_in_code(monkeypatch, tmp_path):
     items = [{"key": "a", "text": "A post.", "data": {}}, {"key": "b", "text": "B post.", "data": {}}]
     good = {"hook": 4, "human": 4, "value": 4, "simple": 4, "send": 4, "follow": 4, "true": 5, "fresh": 5}
     monkeypatch.setattr(content, "ask", lambda *a, **k: {"items": [
-        {"id": "a", "scores": {**good, "value": 2}, "verdict": "PASS"},
+        {"id": "a", "scores": {**good, "edge": 2}, "verdict": "PASS"},
         {"id": "b", "scores": good, "verdict": "PASS"}], "ranking": ["a", "b"]})
     live, _, killed = content.critic_posts(items, "", tmp_path, "t")
     assert [it["key"] for it in live] == ["b"] and [it["key"] for it in killed] == ["a"]

@@ -30,6 +30,7 @@ BRAIN = Path.home() / "dev" / "brain"
 RUNS = auto.AUTO / "content"
 PAUSED_POSTS = auto.AUTO / "PAUSED_POSTS"
 SLOTS = (16, 22)  # local hours: 11:00 and 17:00 in New York. The owner 2026-12-26: fewer posts, better ones (was 0, 12, 16, 22)
+COVER_FALLBACK = ["minimalist", "landscape", "night sky", "abstract"]  # moods that always have good photos
 POST_LIMIT = 700  # Premium account: room for the how and the why, not only the event (was 280)
 MIN_LEAD = timedelta(minutes=20)
 SPARE = 4  # drafts above the number of slots, so the critic has something to kill
@@ -243,7 +244,7 @@ def write_posts(n, src, ctx, run_dir, tag, notes=""):
         vs = [t for v in p.get("versions") or [] if (t := (v.get("text") or "").strip()) and not lint(t)]
         if vs:
             out.append({"key": f"{tag}-{i}", "id": None, "title": p.get("topic", ""), "text": vs[0], "versions": vs,
-                        "data": {k: p.get(k) for k in ("image", "wallpaper")} | {"facts": p.get("facts") or []}})
+                        "data": {k: p.get(k) for k in ("take",)} | {"facts": p.get("facts") or []}})
     return out
 
 
@@ -289,7 +290,7 @@ def critic_posts(items, ctx, run_dir, tag):
         it["data"]["critic"] = s
         v = (s or {}).get("verdict", "KILL").upper()
         sc = (s or {}).get("scores") or {}
-        if any(isinstance(sc.get(k), (int, float)) and sc[k] <= 2 for k in ("hook", "value", "send")):
+        if any(isinstance(sc.get(k), (int, float)) and sc[k] <= 2 for k in ("hook", "edge", "value", "send")):
             v = "KILL"  # rule in code: nothing to take away or no reason to stop = a dead post, whatever the verdict said
         if v == "KILL":
             killed.append(it)
@@ -531,15 +532,8 @@ def schedule(items, slots, run_dir):
     """Put posts into X's scheduler, then read X's own list: only what is there counts as scheduled."""
     done = []
     for it, slot in zip(items, slots):
-        img, wp = it["data"].get("image"), it["data"].get("wallpaper") or it["title"].split(":")[0]
-        pic = visual.wallhaven(wp, run_dir / f"{it['key']}-wall", ratio=(16, 9), size=(1600, 900))  # the owner's choice 2026-12-24
-        if pic:
-            pass
-        elif isinstance(img, dict):
-            pic = visual.render(img, run_dir / f"{it['key']}.png")
-        elif isinstance(img, str) and Path(img).exists():
-            pic = Path(img)
-        st = x_job("schedule", draft=it["text"], when=when(slot), media=[media(pic)] if pic else None)
+        pic = None  # the owner 2026-12-26: posts go out as text only, no picture
+        st = x_job("schedule", draft=it["text"], when=when(slot), media=None)
         log(f"{slot:%d.%m %H:%M} {st['status']}: {it['text'][:60]!r} {st.get('error') or ''}")
         it["slot"], it["picture"], it["error"] = slot, str(pic) if pic else None, st.get("error")
         done.append(it)
@@ -563,23 +557,24 @@ def schedule(items, slots, run_dir):
 
 
 def article_media(it, run_dir):
-    """→ (cover, pictures, body): a picture that can't be drawn loses its marker, the article goes on without it."""
+    """→ (cover, pictures, body). The owner 2026-12-26: the only picture is a good wallhaven photo as the cover; no drawn charts,
+    tables or covers. Real files named in images (screenshots) still go in."""
     pics, body = [], it["text"]
     for i, spec in enumerate(it["data"].get("images") or [], 1):
-        p = Path(spec) if isinstance(spec, str) else visual.render(spec, run_dir / f"article-{i}.png")
+        p = Path(spec) if isinstance(spec, str) else None
         mark = f"[[IMG{i}]]"
         if p and p.exists() and body.count(mark) == 1:
             pics.append(p)
             body = body.replace(mark, f"[[IMG_{len(pics)}]]")
         else:
             body = body.replace(mark, "")
-    body = re.sub(r"\[\[IMG\d+\]\]", "", body).replace("[[IMG_", "[[IMG")
-    c, wp = it["data"].get("cover"), it["data"].get("wallpaper") or (it["data"].get("topic") or "").split(":")[0]
-    cover = visual.wallhaven(wp, run_dir / "article-cover") or (Path(c) if isinstance(c, str) else None)  # the owner's choice 2026-12-24
+    body = re.sub(r"\n{3,}", "\n\n", re.sub(r"\[\[IMG\d+\]\]", "", body)).replace("[[IMG_", "[[IMG")
+    wp = it["data"].get("wallpaper") or (it["data"].get("topic") or "").split(":")[0]
+    words = wp if isinstance(wp, list) else [wp]
+    cover = visual.wallhaven_best([*words, *COVER_FALLBACK], run_dir / "article-cover")
     if not cover:
-        log(f"no wallhaven cover for {wp!r}, drawn cover")
-        cover = visual.render({"type": "cover", **(c or {})}, run_dir / "article-cover.png")
-    return cover if cover and cover.exists() else None, pics, body
+        log(f"no wallhaven cover for {words!r}: the article goes without a cover")
+    return cover, pics, body
 
 
 # ---------- run ----------
