@@ -677,6 +677,7 @@ def lock(wait_min=90, others=None):
     others = _conf.get("chrome_locks", []) if others is None else others
     for path in [auto.AUTO / ".lock", *map(Path, others)]:
         if not path.parent.exists():
+            log(f"no such folder, this lock is skipped: {path}")
             continue
         f = open(path, "a")
         for i in range(wait_min * 6):
@@ -703,7 +704,7 @@ def main(argv=None):
     ap.add_argument("--no-refresh", action="store_true")
     a = ap.parse_args(argv)
     for f in (auto.PAUSED, PAUSED_POSTS):
-        if f.exists():
+        if a.send and f.exists():  # a dry run sends nothing, so the pause does not stop it
             log(f"paused, nothing done: {f.name}: {f.read_text().strip()}")
             return 0
     if not _conf.get("private"):

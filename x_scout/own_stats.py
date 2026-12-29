@@ -49,17 +49,19 @@ async def fetch_profile(handle, days=4):
     00:00 posts and the article were on the profile, not in search)."""
     from . import browser
     sink = {"profile": None, "posts": [], "accounts": {}, "retweets": 0, "responses": []}
-    await browser.scrape_profile(handle, sink, max_posts=40, max_days=days, max_replies=80, log=lambda m: None)
+    await browser.scrape_profile(handle, sink, max_posts=40, max_days=days, max_replies=80, log=auto.log)
     edge = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     out = {}
     for p in sink["posts"]:
         if p.get("created_at") and p["created_at"] >= edge and not p.get("self_reply"):
             out[p["id"]] = {**p, "kind": "reply" if p.get("type") == "reply" else "post"}
+    if not out:
+        raise RuntimeError(f"profile read, but no posts of the last {days} days in it: page format changed?")
     return list(out.values())
 
 
 async def fetch(handle, days=4):
-    """Profile first; search adds what the profile scroll did not reach. One failing still leaves the other."""
+    """Profile first; search adds what the profile scroll did not reach. One failing still leaves the other. → (posts, problems)"""
     got, errs = {}, []
     for name, f in (("search", fetch_search), ("profile", fetch_profile)):  # profile last: its numbers win
         try:
@@ -67,9 +69,10 @@ async def fetch(handle, days=4):
                 got[p["id"]] = p
         except Exception as e:  # noqa: BLE001
             errs.append(f"{name}: {e!r}"[:200])
+            auto.log(f"own stats, source failed: {errs[-1]}")
     if errs and not got:
         raise RuntimeError("; ".join(errs))
-    return list(got.values())
+    return list(got.values()), errs
 
 
 def save(posts):
@@ -147,9 +150,9 @@ def learned():
 
 async def refresh(handle, days=4):
     init()
-    posts = await fetch(handle, days)
+    posts, errs = await fetch(handle, days)
     save(posts)
-    return len(posts), *write_learned()
+    return len(posts), *write_learned(), errs
 
 
 def job(handle, days):
@@ -162,8 +165,11 @@ def job(handle, days):
         return stamp("this mac is not the send host, nothing done")
     held = content.lock()
     try:
-        stamp(f"own stats: {asyncio.run(refresh(handle, days))}")
+        *counts, errs = asyncio.run(refresh(handle, days))
+        stamp(f"own stats: {counts}")
         auto.sync_data("own stats")
+        if errs:  # the other source gave numbers and they are saved, but the run must not look healthy
+            raise RuntimeError("; ".join(errs))
     except Exception as e:  # noqa: BLE001
         stamp(f"own stats failed: {e!r}"[:400])
         raise SystemExit(1)

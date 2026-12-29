@@ -111,3 +111,48 @@ def test_cutoff_uses_newest_non_pinned():
     assert not page_reached_cutoff([old, new], cutoff)
     assert not page_reached_cutoff([pinned_old], cutoff)  # pinned alone says nothing
     assert not page_reached_cutoff([], cutoff)
+
+
+def modern(tid, handle="mira_builds", uid="1", reply=None, text="hello"):
+    """A post the way X sends it since 2026-12: no legacy.full_text, everything in details / counts."""
+    t = {"__typename": "Tweet", "rest_id": tid, "views": {"count": "71"},
+         "core": {"user_results": {"result": {"__typename": "User", "rest_id": uid, "core": {"screen_name": handle, "name": handle},
+                                              "relationship_counts": {"followers": 9}}}},
+         "counts": {"favorite_count": 3, "reply_count": 1, "retweet_count": 0, "quote_count": 0, "bookmark_count": 2},
+         "details": {"full_text": text, "created_at_ms": 1798570070000}, "legacy": {"conversation_id_str": tid, "lang": "en"},
+         "media_entities2": [{"type": "photo"}]}
+    if reply:
+        t["reply_to_results"] = {"rest_id": reply[0]}
+        t["reply_to_user_results"] = {"rest_id": reply[2], "result": {"core": {"screen_name": reply[1]}}}
+    return t
+
+
+def test_profile_page_format_2026_12():
+    entries = [{"entry_id": "tweet-1", "content": {"itemContent": {"tweet_results": {"result": modern("1")}}}},
+               {"entry_id": "conv-2", "content": {"items": [{"item": {"itemContent": {"tweet_results": {"result": t}}}} for t in (
+                   modern("5", "big_lab", "9"), modern("2", reply=("5", "big_lab", "9")), modern("3", reply=("2", "mira_builds", "1")))]}}]
+    pg = timeline_page({"data": {"user_result_by_screen_name": {"result": {"profile_user_replies_timeline": {"timeline": {
+        "instructions": [{"__typename": "TimelineAddEntries", "entries": entries}]}}}}}}, "mira_builds")
+    a, b, c = pg["posts"]
+    assert (a["type"], a["text"], a["views"], a["likes"], a["media_type"]) == ("post", "hello", 71, 3, "photo")
+    assert a["created_at"].startswith("2026-12-29T")
+    assert (b["type"], b["reply_to_handle"], b["self_reply"], c["self_reply"]) == ("reply", "big_lab", False, True)
+    p = profile_from_user({"data": {"user_result_by_screen_name": {"result": {"core": {"screen_name": "Mira", "created_at_ms": 1646362836378},
+                          "relationship_counts": {"followers": 114, "following": 85}, "verification": {"is_blue_verified": True}}}}})
+    assert (p["handle"], p["followers"], p["verified"], p["joined"][:10]) == ("Mira", 114, True, "2022-03-04")
+
+
+def test_stats_name_the_source_that_failed(monkeypatch):
+    import asyncio
+
+    from x_scout import own_stats
+
+    async def good(handle, days):
+        return [{"id": "1"}]
+
+    async def bad(handle, days):
+        raise LookupError("no profile data")
+    monkeypatch.setattr(own_stats, "fetch_search", good)
+    monkeypatch.setattr(own_stats, "fetch_profile", bad)
+    got, errs = asyncio.run(own_stats.fetch("mira"))
+    assert len(got) == 1 and "no profile data" in errs[0]

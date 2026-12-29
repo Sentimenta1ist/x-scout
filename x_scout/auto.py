@@ -629,7 +629,7 @@ def main(argv=None):
         j = random.randint(jlo * 60, jhi * 60)
         log(f"start in {j // 60} min")
         time.sleep(j)
-    if PAUSED.exists():
+    if a.send and PAUSED.exists():  # a dry run sends nothing, so the pause does not stop it
         log(f"auto is paused, nothing done: {PAUSED.read_text().strip()}")
         return 0
     if a.send and not is_send_host():

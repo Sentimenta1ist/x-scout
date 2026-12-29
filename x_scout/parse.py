@@ -15,11 +15,36 @@ def _get(d, *path, default=None):
     return default if d is None else d
 
 
-def _unwrap(result):
+def _unwrap_raw(result):
     # Tweets with limited visibility come wrapped: {"__typename": "TweetWithVisibilityResults", "tweet": {...}}
     if isinstance(result, dict) and result.get("__typename") == "TweetWithVisibilityResults":
         return result.get("tweet") or {}
     return result or {}
+
+
+def _unwrap(result):
+    return _old_shape(_unwrap_raw(result))
+
+
+def _old_shape(t):
+    """X's 2026-12 format keeps a post in details / counts / media_entities2 / reply_to_results. → the same post with the
+    legacy.* fields this module reads; posts in the old format come back untouched."""
+    d = t.get("details") if isinstance(t, dict) else None
+    if not isinstance(d, dict) or "full_text" not in d or "full_text" in (t.get("legacy") or {}):
+        return t
+    c, ms = t.get("counts") or {}, _int(d.get("created_at_ms"))
+    reply_user = _get(t, "reply_to_user_results", default={}) or {}
+    new = {**(t.get("legacy") or {}), "full_text": d["full_text"],
+           "created_at": datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%a %b %d %H:%M:%S +0000 %Y") if ms else None,
+           "user_id_str": _get(t, "core", "user_results", "result", "rest_id") or _get(t, "core", "user_results", "rest_id"),
+           "in_reply_to_status_id_str": _get(t, "reply_to_results", "rest_id"), "in_reply_to_user_id_str": reply_user.get("rest_id"),
+           "in_reply_to_screen_name": _get(reply_user, "result", "core", "screen_name"),
+           "extended_entities": {"media": t.get("media_entities2") or []},
+           **{k: c.get(k) for k in ("favorite_count", "reply_count", "retweet_count", "quote_count", "bookmark_count")}}
+    out = {**t, "legacy": {k: v for k, v in new.items() if v is not None}}
+    if t.get("quoted_tweet_results") and "quoted_status_result" not in t:
+        out["quoted_status_result"] = t["quoted_tweet_results"]
+    return out
 
 
 def _int(v):
@@ -165,12 +190,14 @@ def _item_contents(entry):
 
 def profile_from_user(payload):
     """UserByScreenName JSON → profile dict, or None if the account does not exist / is unavailable."""
-    u = _unwrap(_get(payload, "data", "user", "result") or _get(payload, "data", "user_result", "result"))
+    u = _unwrap(_get(payload, "data", "user", "result") or _get(payload, "data", "user_result", "result")
+                or _get(payload, "data", "user_result_by_screen_name", "result"))
     legacy, core = u.get("legacy") or {}, u.get("core") or {}
     handle = core.get("screen_name") or legacy.get("screen_name")
     if not handle:
         return None
-    created = parse_created(core.get("created_at") or legacy.get("created_at"))
+    ms = _int(core.get("created_at_ms"))
+    created = datetime.fromtimestamp(ms / 1000, timezone.utc) if ms else parse_created(core.get("created_at") or legacy.get("created_at"))
     pinned = _get(u, "pinned_items", "tweet_ids_str") or legacy.get("pinned_tweet_ids_str") or []
     return {
         "handle": handle,
@@ -180,7 +207,7 @@ def profile_from_user(payload):
         "following": _int(legacy.get("friends_count")) or _int(_get(u, "relationship_counts", "following")) or 0,
         "posts_total": _int(legacy.get("statuses_count")) or _int(_get(u, "tweet_counts", "tweets")) or 0,
         "joined": created.isoformat() if created else None,
-        "verified": bool(u.get("is_blue_verified") or legacy.get("verified")),
+        "verified": bool(u.get("is_blue_verified") or legacy.get("verified") or _get(u, "verification", "is_blue_verified")),
         "protected": bool(legacy.get("protected") or _get(u, "privacy", "protected")),
         "pinned_id": pinned[0] if pinned else None,
     }
@@ -258,15 +285,15 @@ def timeline_page(payload, handle):
     handle = handle.lower()
     posts, accounts, retweets = [], {}, 0
     for ins in _find_instructions(payload):
-        pin = ins.get("type") == "TimelinePinEntry"
+        pin = "TimelinePinEntry" in (ins.get("type"), ins.get("__typename"))
         entries = list(ins.get("entries") or []) + list(ins.get("moduleItems") or [])
         if ins.get("entry"):
             entries.append(ins["entry"])
         for entry in entries:
-            if entry.get("entryId", "").startswith(("promoted", "cursor", "who-to-follow")):
+            if (entry.get("entryId") or entry.get("entry_id") or "").startswith(("promoted", "cursor", "who-to-follow")):
                 continue
             for ic in _item_contents(entry):
-                if ic.get("promotedMetadata"):
+                if ic.get("promotedMetadata") or ic.get("promoted_metadata"):
                     continue
                 raw = _get(ic, "tweet_results", "result")
                 t = _unwrap(raw)
@@ -305,7 +332,7 @@ def finalize_timeline(posts, accounts):
 
 def _walk_tweets(obj):
     if isinstance(obj, dict):
-        if obj.get("rest_id") and "full_text" in (obj.get("legacy") or {}):
+        if obj.get("rest_id") and ("full_text" in (obj.get("legacy") or {}) or "full_text" in (obj.get("details") or {})):
             yield obj
         for v in obj.values():
             yield from _walk_tweets(v)

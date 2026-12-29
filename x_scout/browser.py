@@ -14,6 +14,7 @@ from urllib.parse import quote, urlparse
 from playwright.async_api import async_playwright
 
 from .config import BROWSER_PROFILE
+from .parse_v2 import ssr_payloads
 from .parse import post_detail, posts_from_search, profile_from_user, timeline_page
 
 _lock = asyncio.Lock()  # one Chrome per profile dir at a time
@@ -382,8 +383,12 @@ async def _read_timeline(page, url, ops, handle, target, cutoff_iso, sink, log, 
         try:
             data = await resp.json()
             pg = timeline_page(data, handle)
-        except Exception:
+        except Exception as e:
+            log(f"  {name}: unreadable response, {e!r}"[:200])
             return
+        keep(name, data, pg)
+
+    def keep(name, data, pg):
         sink["responses"].append({"op": name, "data": data})
         sink["posts"].extend(pg["posts"])
         sink["accounts"].update(pg["accounts"])
@@ -401,7 +406,17 @@ async def _read_timeline(page, url, ops, handle, target, cutoff_iso, sink, log, 
 
     page.on("response", on_response)
     try:
-        await page.goto(url, wait_until="domcontentloaded")
+        resp = await page.goto(url, wait_until="domcontentloaded")
+        # since 2026-12-29 the profile and the first page of posts come inside the page's HTML, not as GraphQL responses
+        for data in ssr_payloads(await resp.text() if resp else "", "user_result_by_screen_name"):
+            if "relationship_counts" in (data["data"]["user_result_by_screen_name"].get("result") or {}):
+                prof = profile_from_user(data)
+                if prof and prof["handle"].lower() == handle.lower():
+                    sink["profile"] = prof
+                    sink["responses"].append({"op": "UserByScreenName", "data": data})
+            elif (pg := timeline_page(data, handle))["posts"]:
+                counted["status"] = 200
+                keep(ops[0], data, pg)
         await asyncio.sleep(random.uniform(3, 6))
         check()
         scrolls = 0
