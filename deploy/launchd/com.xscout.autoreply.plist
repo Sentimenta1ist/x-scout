@@ -3,7 +3,7 @@
 <plist version="1.0"><dict>
   <key>Label</key><string>com.xscout.autoreply</string>
   <key>ProgramArguments</key><array>
-    <string>/usr/bin/caffeinate</string><string>-i</string><string>__UV__</string><string>run</string><string>python</string><string>-m</string><string>x_scout.auto</string>
+    <string>/usr/bin/caffeinate</string><string>-i</string><string>/opt/homebrew/bin/python3</string><string>__HOME__/dev/flows/x.py</string><string>replies</string>
     <string>--send</string><string>--replies</string><string>4-5</string><string>--cap</string><string>14</string><string>--jitter</string><string>0-20</string>
   </array>
   <key>WorkingDirectory</key><string>__REPO__</string>

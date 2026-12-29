@@ -30,7 +30,7 @@ Everything needed lives in two repos and this file. Logs: `~/Library/Logs/x-scou
 3. Timezone: System Settings → General → Date & Time must already show the local zone. Set it before step 6; if it changes later, reboot once (launchd's calendar timer keeps the zone it started with).
 4. Extensions in the main Chrome (the one logged into the main X account): `chrome://extensions` → Developer mode → Load unpacked → `~/dev/x-scout/extension` (typer, sends auto replies) and `~/dev/x-viral-radar` (feed radar). After any change in `extension/`, bump `version` in its manifest and press ↻.
 5. Scout account: `cd ~/dev/x-scout && uv run python scripts/login_scout.py`, log in to the scout (left) account. Never the main one.
-6. Background jobs: `~/dev/x-scout/scripts/install-mac.sh` — server on localhost:8765 (always on) and auto replies at 12:00, 18:00 and 23:00 (start 0–20 min later, 4–5 posts to the writer, cap 14 a day), own posts and the article draft at 20:00.
+6. Background jobs: `~/dev/x-scout/scripts/install-mac.sh` — server on localhost:8765 (always on) and auto replies at 12:00, 18:00 and 23:00 (start 0–20 min later, 4–5 posts to the writer, cap 14 a day), own stats at 19:30, own posts and the article (published at once) at 20:00. The jobs run through `~/dev/flows/x.py`, which starts the same commands and reports every step to the flows page.
 7. Check: `uv run python -m x_scout.auto --replies 2-2` (dry run: searches, writes, nothing sent) → the log shows `search …: 20 posts`, then the drafts.
 
 ## Change the schedule or limits

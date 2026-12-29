@@ -3,7 +3,7 @@
 <plist version="1.0"><dict>
   <key>Label</key><string>com.xscout.content</string>
   <key>ProgramArguments</key><array>
-    <string>/usr/bin/caffeinate</string><string>-i</string><string>__UV__</string><string>run</string><string>python</string><string>-m</string><string>x_scout.content</string>
+    <string>/usr/bin/caffeinate</string><string>-i</string><string>/opt/homebrew/bin/python3</string><string>__HOME__/dev/flows/x.py</string><string>posts</string>
     <string>--send</string><string>--no-refresh</string>
   </array>
   <key>WorkingDirectory</key><string>__REPO__</string>

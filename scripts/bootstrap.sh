@@ -26,7 +26,7 @@ if [[ ${1:-} != --check ]]; then
 
   step "2. code and data"
   mkdir -p "$DEV"
-  for pair in "x-scout:$REPO" "x-scout-data:$REPO/data" "x-viral-radar:$DEV/x-viral-radar"; do
+  for pair in "x-scout:$REPO" "x-scout-data:$REPO/data" "x-viral-radar:$DEV/x-viral-radar" "flows:$DEV/flows"; do
     name=${pair%%:*}; dir=${pair#*:}
     if [[ -d $dir/.git ]]; then git -C "$dir" pull -q --rebase --autostash && echo "updated $name"
     else git clone -q "$GH/$name.git" "$dir" && echo "cloned $name"; fi
@@ -51,7 +51,7 @@ step "checks"
 cd "$REPO"
 tz=$(readlink /etc/localtime | sed 's#.*/zoneinfo/##')
 [[ $tz == Europe/Dublin ]] && pass "timezone $tz" || fail "timezone is $tz, set Europe/Dublin in System Settings, then reboot and run with --check"
-for j in com.xscout.server com.xscout.autoreply com.xscout.content; do
+for j in com.xscout.server com.xscout.autoreply com.xscout.content com.xscout.stats; do
   launchctl print "gui/$(id -u)/$j" >/dev/null 2>&1 && pass "launchd $j loaded" || fail "launchd $j not loaded (scripts/install-mac.sh)"
 done
 for i in {1..15}; do curl -s -o /dev/null localhost:8765 && break; sleep 1; done
@@ -98,4 +98,4 @@ echo "     already loaded → ↻ once on both; from typer 0.5.0 / radar 0.4.0 o
 
 step "result: ${#ok} ok, ${#bad} failed"
 (( ${#bad} )) && { for b in "${bad[@]}"; do echo "  ✗ $b"; done; exit 1; }
-echo "all set: auto replies at 12:00, 18:00, 23:00, own posts at 20:00 (logs ~/Library/Logs/x-scout/)"
+echo "all set: auto replies at 12:00, 18:00, 23:00, own stats at 19:30, own posts at 20:00 (logs ~/Library/Logs/x-scout/)"

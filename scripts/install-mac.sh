@@ -6,6 +6,7 @@ REPO=${0:A:h:h}
 UV=$(command -v uv) || { echo "uv not found: brew install uv"; exit 1; }
 command -v claude >/dev/null || echo "warning: claude CLI not on PATH, auto runs need it (npm i -g @anthropic-ai/claude-code, then claude login)"
 [[ -d "$REPO/data/prompts" ]] || { echo "data/ missing: git clone git@github.com:Sentimenta1ist/x-scout-data.git $REPO/data"; exit 1; }
+[[ -f "$HOME/dev/flows/x.py" ]] || { echo "~/dev/flows missing: git clone git@github.com:Sentimenta1ist/flows.git ~/dev/flows (the jobs run through its x.py, which reports to the flows page)"; exit 1; }
 (cd "$REPO" && "$UV" sync -q)
 mkdir -p "$HOME/Library/Logs/x-scout" "$HOME/Library/LaunchAgents"
 for name in com.xscout.server com.xscout.autoreply com.xscout.content com.xscout.stats; do
