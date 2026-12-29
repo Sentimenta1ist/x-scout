@@ -8,6 +8,7 @@ import re
 from datetime import datetime, timezone
 
 _SSR_VALUE = re.compile(r'kind:0,value:"')
+_SSR_OBJECT = re.compile(r'"kind":0,"value":(?=\{)')  # since 2026-12-29: plain JSON object, not a JS string
 
 
 def _int(v):
@@ -53,6 +54,13 @@ def ssr_payloads(html, needle="search_by_raw_query"):
             text, _ = _js_string(html, m.end())
             out.append(json.loads(text))
         except (ValueError, json.JSONDecodeError):
+            continue
+    for m in _SSR_OBJECT.finditer(html):
+        if needle not in html[m.end():m.end() + 400]:
+            continue
+        try:
+            out.append(json.JSONDecoder().raw_decode(html, m.end())[0])
+        except ValueError:
             continue
     return out
 

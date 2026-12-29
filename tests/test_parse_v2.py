@@ -44,3 +44,11 @@ def test_posts_item_content_key():
         ]}
     ]}}}}}
     assert [p["id"] for p in parse_v2.posts(payload)] == ["100", "101"]
+
+
+def test_ssr_payload_plain_json():
+    """2026-12-29: X embeds the result as a JSON object instead of a JS string."""
+    html = '<script>{"result":' + json.dumps(
+        {"kind": 0, "value": PAYLOAD}, separators=(",", ":")) + ',"other":{"kind":0,"value":{"data":{}}}}</script>'
+    [pl] = parse_v2.ssr_payloads(html)
+    assert parse_v2.posts(pl)[0]["id"] == "100"

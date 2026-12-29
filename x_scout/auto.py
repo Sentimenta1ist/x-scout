@@ -526,6 +526,8 @@ async def run(topics, n_range, pause=(30, 90), dry=True, cap=DAILY_CAP):
     stats, status = {"topics": topics}, "error"
     try:
         posts = score_all(await search(topics, pause=pause))
+        if not posts:
+            raise RuntimeError("X returned no posts in any search: page format changed or no network")
         done = replied_targets()
         cands = pick_candidates(posts, done)
         ids = {p["id"] for p in cands}
