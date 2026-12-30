@@ -21,7 +21,7 @@ import subprocess
 import sys
 import time
 import traceback
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import auto, config, db, own_stats, visual
