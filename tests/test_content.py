@@ -129,3 +129,9 @@ def test_missing_posts_are_filled_with_checked_last_versions(monkeypatch, tmp_pa
     passed, left = content.fill_posts(2, [it("ok", None, 5)], dead, None, "", tmp_path)
     assert [p["title"] for p in passed] == ["ok", "good"] and "soft" in passed[1]["data"]["filled"]
     assert [d["title"] for d in left] == ["weak", "lie", "bad fact"]
+
+
+def test_one_article_a_day(monkeypatch):
+    seen = []
+    monkeypatch.setattr(content, "rows", lambda *a: seen.append(a) or [{"id": 1}])
+    assert content.article_done(datetime(2026, 12, 30).date()) and seen[0][1].startswith("2026-12-30T00:00")

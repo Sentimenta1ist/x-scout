@@ -633,7 +633,13 @@ def notify(text):
     subprocess.run(["osascript", "-e", f'display notification {json.dumps(text, ensure_ascii=False)} with title "x-scout: посты"'], capture_output=True)
 
 
-def run(send, limit=6, article=True, posts=True, refresh=True):
+def article_done(today):
+    """One article a day: an early run (the owner travels) must not be followed by a second one at 20:00."""
+    day = datetime.combine(today, datetime.min.time()).astimezone(timezone.utc).isoformat()
+    return bool(rows("kind='article' and status in ('published','draft') and created_at >= ?", day))
+
+
+def run(send, limit=6, article=True, posts=True, refresh=True, draft=False):
     global DRY
     DRY = not send
     init()
@@ -650,6 +656,9 @@ def run(send, limit=6, article=True, posts=True, refresh=True):
     log("free slots: " + (", ".join(f"{s:%d.%m %H:%M}" for s in slots) or "none"))
     DEADLINE[0] = time.time() + 2 * 3600  # done before the 23:00 replies
     passed, dead, art, why, errors = [], [], None, "не просили", []
+    if article and send and not draft and article_done(now.date()):
+        article, why = False, "сегодня статья уже была"
+        log("article: one is already out today, skipped")
     try:
         art, why = make_article(now.date(), run_dir) if article else (None, why)
     except Exception as e:  # noqa: BLE001
@@ -676,9 +685,9 @@ def run(send, limit=6, article=True, posts=True, refresh=True):
         cover, pics, body = article_media(art, run_dir)
         if send:
             st = x_job("article", title=art["title"], html=to_html(body), cover=media(cover) if cover else None,
-                       media=[media(p) for p in pics], publish=True, timeout=420)
+                       media=[media(p) for p in pics], publish=not draft, timeout=420)
             art["url"] = (st.get("result") or "").split(" | ")[0] or None
-            art["error"] = st.get("error") or (None if "published" in (st.get("result") or "") else "X kept it as a draft")
+            art["error"] = st.get("error") or (None if draft or "published" in (st.get("result") or "") else "X kept it as a draft")
             if art["error"]:
                 errors.append(f"статья не опубликована: {art['error']}")
             log(f"article {st['status']}: {art['title']} {st.get('result') or ''} {st.get('error') or ''}")
@@ -735,6 +744,7 @@ def main(argv=None):
     ap.add_argument("--limit", type=int, default=6)
     ap.add_argument("--no-article", action="store_true")
     ap.add_argument("--no-posts", action="store_true")
+    ap.add_argument("--article-draft", action="store_true", help="leave the article as a draft in X, the owner publishes it")
     ap.add_argument("--no-refresh", action="store_true")
     a = ap.parse_args(argv)
     for f in (auto.PAUSED, PAUSED_POSTS):
@@ -749,7 +759,7 @@ def main(argv=None):
         return 0
     held = lock()
     try:
-        return run(a.send, a.limit, not a.no_article, not a.no_posts, not a.no_refresh)
+        return run(a.send, a.limit, not a.no_article, not a.no_posts, not a.no_refresh, a.article_draft)
     finally:
         held.close()
 
