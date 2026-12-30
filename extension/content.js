@@ -91,9 +91,11 @@
 
     if (auto) {
       // trusted click into the box, then trusted text, a character at a time
-      let p = center(box);
-      let k = await input("click", p);
-      if (!k.ok) return finish("error", { error: `click into the box failed: ${k.error}` });
+      // one debugger session for the whole reply: attaching per letter and per click moves the page (debugging bar) under the click
+      let k = await input("hold");
+      if (!k.ok) return finish("error", { error: `no debugger session: ${k.error}` });
+      await sleep(800);
+      await press(box, "reply box");
       await sleep(rand(300, 700));
       for (const ch of draft) {
         k = await input("text", { text: ch });
@@ -107,11 +109,10 @@
       await sleep(rand(1200, 3000));
       const btn = sendButton(box);
       if (!btn || btn.disabled || btn.getAttribute("aria-disabled") === "true") return finish("error", { error: "reply button not found or disabled", typed });
-      p = center(btn);
-      const under = () => { const e = document.elementFromPoint(p.x, p.y); return e ? `${e.tagName}${btn.contains(e) || e.contains(btn) ? " (the button)" : ""} "${norm(e.innerText).slice(0, 30)}"` : "nothing"; };
-      const before = under();
-      k = await input("click", p);
-      if (!k.ok) return finish("error", { error: `reply click failed: ${k.error}`, typed });
+      const under = () => { const r = btn.getBoundingClientRect(), e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return e ? `${e.tagName}${btn.contains(e) || e.contains(btn) ? " (the button)" : ""} "${norm(e.innerText).slice(0, 30)}"` : "nothing"; };
+      const before = under(), clicked = Date.now();
+      let again = false;
+      await press(btn, "Reply"); // waits until it stands still and checks that nothing covers it
       // sent = the box empties and our reply shows up in the thread
       const end = Date.now() + 15000;
       while (Date.now() < end) {
@@ -128,10 +129,16 @@
         if (/automated|try again later|something went wrong|limit|restricted|suspended/i.test(alerts)) {
           return finish("error", { error: "X showed a warning after Reply", alarm: true });
         }
+        // the whole text is still in the box, X says nothing and Reply is still active = the click missed: one more, never a third.
+        // An empty box is never clicked again (X took the reply), a disabled button means it is being sent.
+        if (!again && Date.now() - clicked > 4000 && b && norm(val(b)) === norm(draft) && !norm(alerts)) {
+          const now = sendButton(b);
+          if (now && !off(now)) { again = true; await press(now, "Reply, second click"); }
+        }
       }
       // why: text still in the box = the click missed; box empty = X took the reply and did not show it
       const said = [...document.querySelectorAll('[data-testid="toast"], [role="alert"], [role="status"], [role="dialog"]')].map((a) => norm(a.innerText)).filter(Boolean).join(" / ").slice(0, 200);
-      return finish("error", { error: `reply not visible 15 s after the click | box: ${norm(val(document.querySelector(BOX))) ? "text still there" : "empty"} | under the click before: ${before}, now: ${under()} | X says: ${said || "nothing"} | page ${document.visibilityState}, ${innerWidth}x${innerHeight}`, typed });
+      return finish("error", { error: `reply not visible 15 s after the click${again ? " (clicked twice)" : ""} | box: ${norm(val(document.querySelector(BOX))) ? "text still there" : "empty"} | under the click before: ${before}, now: ${under()} | X says: ${said || "nothing"} | page ${document.visibilityState}, ${innerWidth}x${innerHeight}`, typed });
     }
 
     // manual draft (type button): type it, you press Reply
