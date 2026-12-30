@@ -4,7 +4,7 @@
   <key>Label</key><string>com.xscout.autoreply</string>
   <key>ProgramArguments</key><array>
     <string>/usr/bin/caffeinate</string><string>-i</string><string>/opt/homebrew/bin/python3</string><string>__HOME__/dev/flows/x.py</string><string>replies</string>
-    <string>--send</string><string>--replies</string><string>4-5</string><string>--cap</string><string>14</string><string>--jitter</string><string>0-20</string>
+    <string>--send</string><string>--replies</string><string>5-5</string><string>--cap</string><string>20</string><string>--jitter</string><string>0-20</string>
   </array>
   <key>WorkingDirectory</key><string>__REPO__</string>
   <key>EnvironmentVariables</key><dict>

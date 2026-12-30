@@ -107,7 +107,10 @@
       await sleep(rand(1200, 3000));
       const btn = sendButton(box);
       if (!btn || btn.disabled || btn.getAttribute("aria-disabled") === "true") return finish("error", { error: "reply button not found or disabled", typed });
-      k = await input("click", center(btn));
+      p = center(btn);
+      const under = () => { const e = document.elementFromPoint(p.x, p.y); return e ? `${e.tagName}${btn.contains(e) || e.contains(btn) ? " (the button)" : ""} "${norm(e.innerText).slice(0, 30)}"` : "nothing"; };
+      const before = under();
+      k = await input("click", p);
       if (!k.ok) return finish("error", { error: `reply click failed: ${k.error}`, typed });
       // sent = the box empties and our reply shows up in the thread
       const end = Date.now() + 15000;
@@ -126,7 +129,9 @@
           return finish("error", { error: "X showed a warning after Reply", alarm: true });
         }
       }
-      return finish("error", { error: "reply not visible 15 s after the click", typed });
+      // why: text still in the box = the click missed; box empty = X took the reply and did not show it
+      const said = [...document.querySelectorAll('[data-testid="toast"], [role="alert"], [role="status"], [role="dialog"]')].map((a) => norm(a.innerText)).filter(Boolean).join(" / ").slice(0, 200);
+      return finish("error", { error: `reply not visible 15 s after the click | box: ${norm(val(document.querySelector(BOX))) ? "text still there" : "empty"} | under the click before: ${before}, now: ${under()} | X says: ${said || "nothing"} | page ${document.visibilityState}, ${innerWidth}x${innerHeight}`, typed });
     }
 
     // manual draft (type button): type it, you press Reply

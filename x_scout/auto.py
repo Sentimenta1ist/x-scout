@@ -58,6 +58,9 @@ TRENDS_PER_RUN = 2
 AUTO_FIT = {"fit_max_crowd": 8, "crowd_max_replies": 500, "fit_min_views": 100_000}
 LOOSE_FIT = {"fit_max_crowd": 15, "crowd_max_replies": 1000, "fit_min_views": 60_000}
 MIN_STRICT = 10
+# The owner 2026-12-30: every run sends 5. Two spare drafts for the critics to kill; when few posts pass, LAST_FIT fills the list.
+LAST_FIT = {"fit_max_crowd": 40, "crowd_max_replies": 2000, "fit_min_views": 20_000}
+SPARE = 2
 
 
 def log(msg):
@@ -222,7 +225,13 @@ def pick_candidates(posts, done, top=TOP_CANDIDATES):
         for p in loose:
             p["relaxed"] = True
         pool = strict + loose
-    pool.sort(key=lambda p: (not p.get("relaxed"), p["rv"]["score"], p["s"]["score"]), reverse=True)
+    if len({p["author"]["handle"].lower() for p in pool}) < MIN_STRICT:
+        have = {p["id"] for p in pool}
+        last = [p for p in posts if ok(p) and p["id"] not in have and scoring.reply_fit(p, LAST_FIT)["ok"]]
+        for p in last:
+            p["relaxed"] = p["last"] = True
+        pool = pool + last
+    pool.sort(key=lambda p: (not p.get("relaxed"), not p.get("last"), p["rv"]["score"], p["s"]["score"]), reverse=True)
     out, authors = [], set()
     for p in pool:
         if p["author"]["handle"].lower() in authors:
@@ -283,6 +292,19 @@ def claude(prompt, system, cwd, model="opus", timeout=900, tools="Read"):
     return out.get("result") or ""
 
 
+def patient(prompt, system, cwd, wait=300, total=3600):
+    """claude, but a usage limit or an outage is waited out: 2026-12-29 a limit at the writer cost a whole run."""
+    end = time.time() + total
+    while True:
+        try:
+            return claude(prompt, system, cwd)
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            if time.time() + wait > end:
+                raise
+            log(f"claude is not available, next try in {wait // 60} min: {str(e)[:160]}")
+            time.sleep(wait)
+
+
 def fmt_k(n):
     return "?" if n is None else f"{n / 1000:.1f}k" if n >= 1000 else str(n)
 
@@ -321,7 +343,7 @@ def agent1(cands, n, run_dir, feedback="", tag=""):
     body = "\n\n".join(post_block(i, p) for i, p in enumerate(cands, 1))
     prompt = f"N = {n}\n\n{refs}\n{recent_lines()}\n{learned_block()}\nPOSTS:\n\n{body}" + (f"\n\n{feedback}" if feedback else "")
     (run_dir / f"agent1{tag}_prompt.txt").write_text(prompt)
-    out = claude(prompt, (PROMPTS / "agent1.md").read_text(), run_dir)
+    out = patient(prompt, (PROMPTS / "agent1.md").read_text(), run_dir)
     (run_dir / f"agent1{tag}_out.txt").write_text(out)
     picks = []
     for line in out.splitlines():
@@ -339,7 +361,7 @@ def agent2(cands, picks, run_dir, tag=""):
         blocks.append(post_block(k["n"], cands[k["n"] - 1]) + f"\nMODE: {k['mode']}\nA: {k['a']}\nB: {k['b']}")
     prompt = f"{refs}\n{recent_lines()}\n\nDRAFTS:\n\n" + "\n\n".join(blocks)
     (run_dir / f"agent2{tag}_prompt.txt").write_text(prompt)
-    out = claude(prompt, (PROMPTS / "agent2.md").read_text(), run_dir)
+    out = patient(prompt, (PROMPTS / "agent2.md").read_text(), run_dir)
     (run_dir / f"agent2{tag}_out.txt").write_text(out)
     verdicts, repeat = {}, None
     for line in out.splitlines():
@@ -361,7 +383,7 @@ def critic(cands, picks, verdicts, run_dir, tag=""):
         return verdicts
     prompt = f"{recent_lines()}\n{learned_block()}\nREPLIES:\n\n" + "\n\n".join(
         post_block(k["n"], cands[k["n"] - 1]) + f"\nREPLY: {t}" for k, t in live)
-    out = claude(prompt, (PROMPTS / "critic_reply.md").read_text(), run_dir)
+    out = patient(prompt, (PROMPTS / "critic_reply.md").read_text(), run_dir)
     (run_dir / f"critic{tag}_out.txt").write_text(out)
     said = {}
     for line in out.splitlines():
@@ -427,6 +449,38 @@ def redo_rejected(cands, picks, verdicts, run_dir, rounds=REDO_ROUNDS):
     return picks, verdicts, redone
 
 
+UNSAFE = re.compile(r"politic|tragedy|death|dead|died|illness|disaster|slur|racis|sexual|18\+|nsfw|accus|cruel|unsafe|private|victim|abuse|false to the post|wrong (person|team|game)", re.I)
+
+
+def last_version(cands, n, picks, verdicts, run_dir):
+    """The owner 2026-12-30: a run always sends n. First one more round for the missing ones, then the last version of what the
+    critics refused, except a reply refused as unsafe or false. → (picks, verdicts, how many were filled in)"""
+    good = lambda: [k for k in picks if final_text(k, verdicts.get(k["n"], {}))]
+    if len(good()) < min(n, len(cands)):
+        used = {k["n"] for k in good()}
+        new = [k for k in agent1(cands, n - len(used), run_dir, "Do not pick " + ", ".join(f"#{x}" for x in sorted(used)) + ": already approved." if used else "", "_topup")
+               if k["n"] not in used]
+        if new:
+            v, _ = agent2(cands, new, run_dir, "_topup")
+            v = critic(cands, new, v, run_dir, "_topup")
+            old = {k["n"]: (k, verdicts.get(k["n"], {})) for k in picks}
+            for k in new:
+                old[k["n"]] = (k, v.get(k["n"], {}))
+            picks, verdicts = [k for k, _ in old.values()], {x: w for x, (_, w) in old.items()}
+    filled = 0
+    for k in picks:
+        if len(good()) >= n:
+            break
+        v = verdicts.get(k["n"], {})
+        if final_text(k, v) or UNSAFE.search(f"{v.get('verdict', '')} {v.get('reason', '')}"):
+            continue
+        text = next((t for t in (k["a"], k["b"]) if bad_reply(t.strip('"'), cands[k["n"] - 1]) is None), None)
+        if text:
+            verdicts[k["n"]] = {"verdict": f"REWRITE: {text}", "reason": f"добран последней версией, критики были против: {v.get('verdict', '')} {v.get('reason', '')}"}
+            filled += 1
+    return picks, verdicts, filled
+
+
 def final_text(pick, verdict):
     v = verdict.get("verdict", "")
     if v.upper().startswith("SEND A"):
@@ -442,7 +496,7 @@ def final_text(pick, verdict):
 
 API = f"http://localhost:{config.PORT}"
 PAUSED = AUTO / "PAUSED"          # kill switch: while this file exists nothing is sent
-DAILY_CAP = 16
+DAILY_CAP = 20
 MAX_AGE_AT_SEND = 200             # minutes; older posts are skipped at send time
 
 
@@ -478,9 +532,11 @@ def send_one(row):
     return {"status": "error", "error": "no answer from the extension in 3 min (is Chrome running, extension on?)"}
 
 
-def send_all(run_id, rows, cap=DAILY_CAP):
+def send_all(run_id, rows, cap=DAILY_CAP, want=None):
     errors, sent = 0, 0
     for i, row in enumerate(rows):
+        if want and sent >= want:  # the rest were spares
+            break
         if PAUSED.exists():
             log(f"paused: {PAUSED.read_text().strip()}")
             break
@@ -506,7 +562,7 @@ def send_all(run_id, rows, cap=DAILY_CAP):
             pause_auto("2 send errors in a row: " + str(st.get("error")))
             break
         sent += status == "sent"
-        if i < len(rows) - 1:
+        if i < len(rows) - 1 and not (want and sent >= want):
             wait = random.randint(60, 180)
             log(f"pause {wait}s")
             time.sleep(wait)
@@ -537,8 +593,9 @@ async def run(topics, n_range, pause=(30, 90), dry=True, cap=DAILY_CAP):
         stats.update(posts=len(posts), fit=sum(p["fit"]["ok"] for p in posts), candidates=len(cands),
                      relaxed=sum(1 for p in cands if p.get("relaxed")))
         log(f"{len(posts)} posts, {stats['fit']} pass reply checks, {len(cands)} candidates")
-        n = min(random.randint(*n_range), len(cands))
-        stats["n"] = n
+        want = random.randint(*n_range)
+        n = min(want + SPARE, len(cands))
+        stats["n"], stats["want"] = n, want
         result, picks = [], []
         if n:
             fetch_media(cands, run_dir)
@@ -548,6 +605,7 @@ async def run(topics, n_range, pause=(30, 90), dry=True, cap=DAILY_CAP):
             stats["repeat"] = repeat
             verdicts = critic(cands, picks, verdicts, run_dir)
             picks, verdicts, stats["redone"] = redo_rejected(cands, picks, verdicts, run_dir)
+            picks, verdicts, stats["filled"] = last_version(cands, want, picks, verdicts, run_dir)
             for k in picks:
                 p, v = cands[k["n"] - 1], verdicts.get(k["n"], {"verdict": "SKIP: no verdict", "reason": ""})
                 text = final_text(k, v)
@@ -569,7 +627,8 @@ async def run(topics, n_range, pause=(30, 90), dry=True, cap=DAILY_CAP):
                         "created_at": cands[k["n"] - 1]["created_at"], "text": r["final"]}
                        for k, r in zip(picks, result) if r["final"]]
             random.shuffle(to_send)
-            stats["sent"] = send_all(run_id, to_send, cap)
+            to_send.sort(key=lambda r: r["post_id"] in {cands[k["n"] - 1]["id"] for k in picks if verdicts[k["n"]]["reason"].startswith("добран")})
+            stats["sent"] = send_all(run_id, to_send, cap, want)
         out = {"run": run_id, "stats": stats, "replies": result,
                "candidates": [{"n": i, "url": p["url"], "author": p["author"]["handle"], "followers": p["author"]["followers"],
                                "age_min": p["age_min"], "views": p["views"], "replies": p["replies"], "rv": p["rv"]["score"],

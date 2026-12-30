@@ -29,7 +29,7 @@ from . import auto, config, db, own_stats, visual
 BRAIN = Path.home() / "dev" / "brain"
 RUNS = auto.AUTO / "content"
 PAUSED_POSTS = auto.AUTO / "PAUSED_POSTS"
-SLOTS = (16, 22)  # local hours: 11:00 and 17:00 in New York. The owner 2026-12-26: fewer posts, better ones (was 0, 12, 16, 22)
+SLOTS = (11, 14, 16, 18, 20, 22)  # local hours. The owner 2026-12-30: always 6 posts a day at different times (was 16 and 22)
 COVER_FALLBACK = ["minimalist", "landscape", "night sky", "abstract"]  # moods that always have good photos
 POST_LIMIT = 700  # Premium account: room for the how and the why, not only the event (was 280)
 MIN_LEAD = timedelta(minutes=20)
@@ -175,6 +175,8 @@ def context(today):
 def numbers(text):
     """Numbers as comparable strings: 484,000 = 484k = 484 000 = 484 тыс."""
     out = set()
+    # a range shares its unit: "1,1–1,3 тыс" is 1100 to 1300
+    text = re.sub(r"(\d+(?:[.,]\d+)?)\s*([–—-]|to|до)\s*(\d+(?:[.,]\d+)?)\s*(k\b|к\b|тыс|млн)", r"\1 \4 \2 \3 \4", text, flags=re.I)
     for m in re.finditer(r"(\d[\d,. \u00a0]*\d|\d)\s*(k\b|к\b|тыс|m\b|млн)?", text, re.I):
         raw, unit = m.group(1), (m.group(2) or "").lower()
         whole = re.sub(r"[, \u00a0](?=\d{3}(\D|$))", "", raw)
@@ -416,7 +418,28 @@ def make_posts(need, today, run_dir, rounds=3, theme=None, avoid=None):
         notes = ("THE CRITIC ON THE LAST BATCH: " + note + "\nDo not bring these back:\n" +
                  "\n".join(f"- {it['title']}: {it['text'][:100]!r} → {it['dead'][:200]}" for it in dead) +
                  "\nAlready chosen, pick other events:\n" + "\n".join(f"- {it['title']}" for it in passed))
+    if len(passed) < need:
+        passed, dead = fill_posts(need, passed, dead, today, src, run_dir, more)
     return passed, dead
+
+
+def fill_posts(need, passed, dead, today, src, run_dir, more=""):
+    """The owner 2026-12-30: always 6 posts a day; when writer and critic did not agree, the last version goes out. Best scores
+    first, one post per event. The fact check and the rules in code still decide: nothing false or private fills a slot."""
+    rank = lambda it: ((it["data"].get("hook") or {}).get("stop") or 0, sum(v for v in ((it["data"].get("critic") or {}).get("scores") or {}).values() if isinstance(v, (int, float))))
+    pool = sorted((it for it in dead if str(it["dead"]).startswith(("critic", "hook")) and not re.search(r"private|invented|not in the facts|already published", str(it["dead"]), re.I)), key=rank, reverse=True)
+    seen, one = {it["title"].lower() for it in passed}, []
+    for it in pool:
+        if it["title"].lower() not in seen:
+            seen.add(it["title"].lower())
+            one.append(it)
+    why = {id(it): it["dead"] for it in one}
+    ok = fact_check(one[:(need - len(passed)) * 2], today, src, run_dir, "facts_fill", more=more)[:need - len(passed)] if one else []
+    for it in ok:
+        it["data"]["filled"] = why[id(it)]
+        it.pop("dead", None)
+    log(f"filled {len(ok)} of {need - len(passed)} missing posts with last versions")
+    return passed + ok, [it for it in dead if not any(it is o for o in ok)]
 
 
 # ---------- article ----------
@@ -456,7 +479,8 @@ def make_article(today, run_dir):
     stock = rows("kind='article' and status='stock' order by id limit 1")
     src = sources(today, cap=30_000)
     notes = ""
-    for attempt in range(2):
+    refused = []
+    for attempt in range(3):
         tag = f"article{attempt + 1}"
         if stock and attempt == 0:
             it = {**stock[0], "key": "article"}
@@ -470,6 +494,7 @@ def make_article(today, run_dir):
         if str(d.get("verdict")).upper() == "KILL":
             why = "critic: " + str(d.get("why"))
             it["dead"] = why
+            refused.append(it)
         else:
             it["text"], n = apply_edits(it["text"], d.get("edits") or [])
             if d.get("title") and len(d["title"]) <= 70:
@@ -486,12 +511,21 @@ def make_article(today, run_dir):
         if it["id"]:
             put("article", "killed", it["title"], it["text"], it["data"], why, id=it["id"])
         notes = f"The last try was dropped ({it['title']}): {why}\nPick another story or avoid that problem."
+    for it in reversed(refused):  # the owner 2026-12-30: always one article; no agreement = the last version whose facts hold
+        text, it["text"] = it["text"], f"TITLE: {it['title']}\n\n{it['text']}"
+        if fact_check([it], today, src, run_dir, "article_fill_facts", limit=9000):
+            title, it["text"] = it["text"].split("\n\n", 1)
+            it["title"] = title.removeprefix("TITLE: ").strip()
+            it["data"]["filled"] = it.pop("dead", None)
+            log("article: filled with the last version the critic refused")
+            return it, None
+        it["text"] = text
     return None, why
 
 
 # ---------- X ----------
 
-def free_slots(now, limit=2):
+def free_slots(now, limit=6):
     """Slots from now to tomorrow's last one that have no post yet."""
     taken = {r["slot"] for r in rows("kind='post' and status='scheduled'")}
     out = []
@@ -583,7 +617,7 @@ def report(run_dir, now, posts, spare, dead, article, art_why, sent):
     L = [f"# {now:%Y-%m-%d %H:%M} · посты и статья", ""]
     for it in posts:
         ok = it.get("ok")
-        L += [f"## {it['slot']:%d.%m %H:%M} · {'запланирован' if ok else 'НЕ запланирован: ' + str(it.get('error') or 'нет в списке X') if sent else 'пробный прогон'}",
+        L += [f"## {it['slot']:%d.%m %H:%M} · {('запланирован' + (', добран последней версией, критик был против: ' + str(it['data']['filled'])[:300] if it['data'].get('filled') else '')) if ok else 'НЕ запланирован: ' + str(it.get('error') or 'нет в списке X') if sent else 'пробный прогон'}",
               "", it["text"], ""] if it.get("slot") else []
     L += ["## Статья", "", f"{article['title']} · {article.get('url') or article.get('error') or 'пробный прогон'}" if article else f"нет: {art_why}", ""]
     if spare:
@@ -599,7 +633,7 @@ def notify(text):
     subprocess.run(["osascript", "-e", f'display notification {json.dumps(text, ensure_ascii=False)} with title "x-scout: посты"'], capture_output=True)
 
 
-def run(send, limit=2, article=True, posts=True, refresh=True):
+def run(send, limit=6, article=True, posts=True, refresh=True):
     global DRY
     DRY = not send
     init()
@@ -698,7 +732,7 @@ def lock(wait_min=90, others=None):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--send", action="store_true")
-    ap.add_argument("--limit", type=int, default=2)
+    ap.add_argument("--limit", type=int, default=6)
     ap.add_argument("--no-article", action="store_true")
     ap.add_argument("--no-posts", action="store_true")
     ap.add_argument("--no-refresh", action="store_true")

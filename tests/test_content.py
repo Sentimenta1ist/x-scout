@@ -20,8 +20,9 @@ def test_lint(monkeypatch):
 
 def test_slots_and_labels(monkeypatch):
     monkeypatch.setattr(content, "rows", lambda *a: [{"slot": "2026-12-23T16:00:00"}])
-    s = content.free_slots(datetime(2026, 12, 23, 11, 50))
-    assert [f"{x:%d %H}" for x in s] == ["23 22", "24 16"]
+    s = content.free_slots(datetime(2026, 12, 23, 20, 0))
+    assert [f"{x:%d %H}" for x in s] == ["23 22", "24 11", "24 14", "24 16", "24 18", "24 20"]
+    assert len({x.hour for x in s}) == 6
     assert content.when(datetime(2026, 12, 24, 0)) == {"day": "Thursday, December 24, 2026", "time": "12:00 AM", "chip": "Thu, Dec 24, 2026 at 12:00 AM"}
     assert content.when(datetime(2026, 12, 24, 12))["time"] == "12:00 PM" and content.when(s[0])["time"] == "10:00 PM"
 
@@ -113,3 +114,18 @@ def test_critic_low_value_is_killed_in_code(monkeypatch, tmp_path):
         {"id": "b", "scores": good, "verdict": "PASS"}], "ranking": ["a", "b"]})
     live, _, killed = content.critic_posts(items, "", tmp_path, "t")
     assert [it["key"] for it in live] == ["b"] and [it["key"] for it in killed] == ["a"]
+
+
+def test_a_range_shares_its_unit():
+    assert content.unknown_numbers("around 1,100 to 1,300", "застыли на 1,1–1,3 тыс. (стартовая порция)") == []
+    assert content.unknown_numbers("around 1,500", "застыли на 1,1–1,3 тыс.") == ["1500"]
+
+
+def test_missing_posts_are_filled_with_checked_last_versions(monkeypatch, tmp_path):
+    def it(n, dead, stop):
+        return {"key": n, "id": None, "title": n, "text": n, "dead": dead, "data": {"hook": {"stop": stop}, "facts": []}}
+    dead = [it("weak", "hook 2 of 5: meh", 2), it("good", "critic: a bit soft", 4), it("lie", "critic: an invented scene", 5), it("bad fact", "numbers not in the notes: ['7']", 5)]
+    monkeypatch.setattr(content, "fact_check", lambda items, *a, **k: items)
+    passed, left = content.fill_posts(2, [it("ok", None, 5)], dead, None, "", tmp_path)
+    assert [p["title"] for p in passed] == ["ok", "good"] and "soft" in passed[1]["data"]["filled"]
+    assert [d["title"] for d in left] == ["weak", "lie", "bad fact"]
