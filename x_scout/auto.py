@@ -126,11 +126,37 @@ def replied_targets():
 
 # ---------- search (scout account, read only) ----------
 
+class NeedCheck(RuntimeError):
+    """X asks the owner to confirm the scout account. Never retried: more requests only make it worse."""
+
+
+RETRY_WAITS = ((600, 900), (600, 900))  # seconds before the 2nd and the 3rd try
+
+
+async def search_patient(topics, pause, waits=RETRY_WAITS):
+    """search, but a page that did not open (no network, timeout) is tried again. Safe: nothing is sent before search ends."""
+    from playwright.async_api import Error as BrowserError
+    for w in (*waits, None):
+        try:
+            return await search(topics, pause=pause)
+        except BrowserError as e:  # TimeoutError is one of these
+            if w is None:
+                raise
+            s = random.randint(*w)
+            log(f"X did not open ({str(e).splitlines()[0][:150]}), next try in {s // 60} min")
+            await asyncio.sleep(s)
+
+
+def notify(text):
+    subprocess.run(["osascript", "-e", "on run a", "-e", 'display notification (item 1 of a) with title "x-scout: реплаи" sound name "Ping"',
+                    "-e", "end run", text[:200]], capture_output=True)
+
+
 async def search(topics, scrolls=(1, 2), pause=(30, 90), queries=None):
     """queries: other name → (query, product) pairs instead of TOPICS (own_stats reads our own replies this way)."""
     known = queries or TOPICS
     from playwright.async_api import async_playwright
-    from .browser import _context, _lock, logged_out
+    from .browser import _context, _lock, logged_out, needs_check
 
     found = {}
     async with _lock, async_playwright() as pw:
@@ -150,8 +176,14 @@ async def search(topics, scrolls=(1, 2), pause=(30, 90), queries=None):
                 except Exception:
                     pass
         page.on("response", on_resp)
-        await page.goto("https://x.com/home", wait_until="domcontentloaded")
+
+        async def stop_if_check(resp):
+            if needs_check(page.url, resp.status if resp else None):
+                await ctx.close()
+                raise NeedCheck("X просит подтвердить аккаунт-скаут: открой его и пройди проверку")
+        resp = await page.goto("https://x.com/home", wait_until="domcontentloaded")
         await page.wait_for_timeout(random.randint(4000, 8000))
+        await stop_if_check(resp)
         if logged_out(page.url):
             await ctx.close()
             raise RuntimeError("scout account is logged out")
@@ -164,6 +196,7 @@ async def search(topics, scrolls=(1, 2), pause=(30, 90), queries=None):
             url = f"https://x.com/search?q={quote(q)}&src=typed_query" + ("&f=live" if product == "live" else "")
             xhr.clear()
             resp = await page.goto(url, wait_until="domcontentloaded")
+            await stop_if_check(resp)
             html = await resp.text() if resp else ""
             await page.wait_for_timeout(random.randint(3000, 6000))
             for _ in range(random.randint(*scrolls)):
@@ -257,7 +290,10 @@ def fetch_media(posts, run_dir):
             if m.get("thumb"):
                 f = mdir / f"{base}.jpg"
                 try:
-                    urllib.request.urlretrieve(m["thumb"] + ("?name=small" if "pbs.twimg.com/media" in m["thumb"] else ""), f)
+                    url = m["thumb"] + ("?name=small" if "pbs.twimg.com/media" in m["thumb"] else "")
+                    # since 2026-12-30 X's image server answers 403 to Python's default User-Agent
+                    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "x-scout/1.0"}), timeout=20) as r:
+                        f.write_bytes(r.read())
                     files.append(f.name)
                 except Exception as e:
                     log(f"media {base}: {e}")
@@ -581,7 +617,7 @@ async def run(topics, n_range, pause=(30, 90), dry=True, cap=DAILY_CAP):
                   (run_id, db.now_iso(), "running", "dry" if dry else "live"))
     stats, status = {"topics": topics}, "error"
     try:
-        posts = score_all(await search(topics, pause=pause))
+        posts = score_all(await search_patient(topics, pause))
         if not posts:
             raise RuntimeError("X returned no posts in any search: page format changed or no network")
         done = replied_targets()
@@ -639,7 +675,9 @@ async def run(topics, n_range, pause=(30, 90), dry=True, cap=DAILY_CAP):
         status = "done"
         return out
     except Exception as e:
-        stats["error"] = repr(e)[:500]
+        stats["error"] = str(e) if isinstance(e, NeedCheck) else repr(e)[:500]
+        if isinstance(e, NeedCheck):
+            notify(str(e))
         raise
     finally:
         with db.conn() as c:

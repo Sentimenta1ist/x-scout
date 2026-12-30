@@ -26,6 +26,11 @@ def logged_out(url):
     return path == "/" or path.startswith(("/login", "/i/flow", "/i/jf/"))
 
 
+def needs_check(url, status=None):
+    """X wants a human to prove the account (captcha, identity): every page redirects to /account/access with a 403."""
+    return urlparse(url).path.startswith("/account/access") or status == 403
+
+
 class NeedLogin(Exception):
     pass
 
